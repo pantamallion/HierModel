@@ -1,7 +1,6 @@
 """Basic output pathway: syllable sequencing and acoustic motor output."""
 
 import numpy as np
-
 from hiermodel.utils import softmax
 
 
@@ -84,15 +83,16 @@ class SequenceGenerator:
 class MotorOutput:
     """Converts a syllable state into an acoustic output vector."""
 
-    def __init__(self, n_syllables, n_dimensions, motor_noise=0, rng=None):
+    def __init__(self, n_syllables, n_dimensions, initial_output, motor_noise=0, rng=None):
         self.n_syllables = n_syllables
         self.n_dimensions = n_dimensions
         self.n_states = n_syllables + 1
         self.motor_noise = motor_noise
         self.rng = np.random.default_rng() if rng is None else rng
 
-        # Row 0 is unused so state number matches row index.
-        self.base_output = self.rng.normal(size=(self.n_states, self.n_dimensions))
+        # Row 0 is an unused placeholder so state number matches row index.
+        dummy_row = np.full((1, n_dimensions), np.nan)
+        self.base_output = np.vstack([dummy_row, initial_output])
 
     def generate(self, state, acoustic_action):
         """Add motor noise/action to the base output for this state."""
