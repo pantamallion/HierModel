@@ -1,0 +1,100 @@
+"""Basic output pathway: syllable sequencing and acoustic motor output."""
+
+import numpy as np
+
+from hiermodel.utils import softmax
+
+
+# ==== Transition matrix initializers ====
+
+def zeros_init(n_states, n_syllables, rng):
+    """Initialize all transitions at zero (default)."""
+    return np.zeros((n_states, n_syllables + 1))
+
+
+def random_init(n_states, n_syllables, rng, low=-0.001, high=0.001):
+    """Initialize transitions with small random noise."""
+    return rng.uniform(low, high, size=(n_states, n_syllables + 1))
+
+
+def chain_bias_init(n_states, n_syllables, rng, bias=0.01):
+    """Initialize with a weak bias toward one random syllable chain."""
+    logits = np.zeros((n_states, n_syllables + 1))
+    order = np.concatenate(([0], rng.permutation(np.arange(1, n_syllables + 1))))
+    logits[order[:-1], order[1:]] = bias
+    return logits
+
+
+# ==== Sequencing and motor output ====
+
+class SequenceGenerator:
+    """Generates syllable states from learned transition probabilities."""
+
+    def __init__(self, n_syllables, sequence_bias, init_fn=zeros_init, rng=None, **init_kwargs):
+        self.n_syllables = n_syllables
+        self.n_states = n_syllables + 1
+        self.sequence_bias = sequence_bias
+        self.rng = np.random.default_rng() if rng is None else rng
+
+        self.transition_logits = init_fn(self.n_states, self.n_syllables, self.rng, **init_kwargs)
+
+        # Null/start column stays exactly 0 (unused for real transitions).
+        self.transition_logits[:, 0] = np.nan
+
+        self.reset()
+
+    def reset(self):
+        """Reset the generator to the start state."""
+        self.state = 0
+
+    def step(self, syntax_action):
+        """Choose the next syllable state."""
+        # Column 0 is the unused start marker, so real states begin at column 1.
+        logits = self.transition_logits[self.state, 1:] + syntax_action
+        probs = softmax(logits)
+
+        self.state = self.rng.choice(np.arange(1, self.n_states), p=probs)
+        return self.state
+
+    def bias_strongest_transitions(self, prevent_self_transition=False):
+        """Favor each row's strongest non-self transition and weaken the rest."""
+        logits = self.transition_logits[:, 1:]
+
+        # Copy so we can find the best transition without altering real logits yet.
+        choice_logits = logits.copy()
+
+        if prevent_self_transition:
+            rows = np.arange(1, self.n_states)
+            self_transition_cols = rows - 1
+            choice_logits[rows, self_transition_cols] = -np.inf
+
+        max_per_row = np.max(choice_logits, axis=1, keepdims=True)
+        is_tied_for_best = choice_logits == max_per_row
+
+        best_next_state = np.array([
+            self.rng.choice(np.flatnonzero(row)) for row in is_tied_for_best
+        ])
+
+        # Penalize every transition, then reward each row's chosen best one.
+        bias = np.full_like(logits, -self.sequence_bias)
+        bias[np.arange(self.n_states), best_next_state] = self.sequence_bias
+        logits += bias
+
+
+class MotorOutput:
+    """Converts a syllable state into an acoustic output vector."""
+
+    def __init__(self, n_syllables, n_dimensions, motor_noise=0, rng=None):
+        self.n_syllables = n_syllables
+        self.n_dimensions = n_dimensions
+        self.n_states = n_syllables + 1
+        self.motor_noise = motor_noise
+        self.rng = np.random.default_rng() if rng is None else rng
+
+        # Row 0 is unused so state number matches row index.
+        self.base_output = self.rng.normal(size=(self.n_states, self.n_dimensions))
+
+    def generate(self, state, acoustic_action):
+        """Add motor noise/action to the base output for this state."""
+        noise = self.rng.normal(size=self.n_dimensions) * self.motor_noise
+        return self.base_output[state] + acoustic_action + noise
