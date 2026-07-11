@@ -16,7 +16,7 @@ def random_init(n_states, n_syllables, rng, low=-0.001, high=0.001):
     return rng.uniform(low, high, size=(n_states, n_syllables + 1))
 
 
-def chain_bias_init(n_states, n_syllables, rng, bias=0.01):
+def chain_init(n_states, n_syllables, rng, bias):
     """Initialize with a weak bias toward one random syllable chain."""
     logits = np.zeros((n_states, n_syllables + 1))
     order = np.concatenate(([0], rng.permutation(np.arange(1, n_syllables + 1))))
@@ -29,7 +29,7 @@ def chain_bias_init(n_states, n_syllables, rng, bias=0.01):
 class SequenceGenerator:
     """Generates syllable states from learned transition probabilities."""
 
-    def __init__(self, n_syllables, sequence_bias, init_fn=zeros_init, rng=None, **init_kwargs):
+    def __init__(self, n_syllables, sequence_bias, init_fn, rng=None, **init_kwargs):
         self.n_syllables = n_syllables
         self.n_states = n_syllables + 1
         self.sequence_bias = sequence_bias
