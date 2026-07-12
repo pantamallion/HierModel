@@ -24,7 +24,7 @@ class Actor:
         noise = self.rng.normal(size=self.action_dimensions) * self.epsilon
         return self.policy[state] + noise
 
-    def learn(self, state, action, rpe):
+    def update(self, state, action, rpe):
         """Update the policy using reward prediction error."""
         if self.lesioned:
             return
@@ -35,16 +35,21 @@ class Actor:
 class Critic:
     """Critic with a simple linear value update."""
 
-    def __init__(self, n_states, learning_rate):
+    def __init__(self, n_states, learning_rate, tanh_rpe):
         self.n_states = n_states
         self.learning_rate = learning_rate
+        self.tanh_rpe = tanh_rpe
 
         self.value = np.zeros(n_states)
 
     def rpe(self, state, reward):
         """Return reward prediction error."""
-        return reward - self.value[state]
+        if reward is 
+        rpe = reward - self.value[state]
+        if self.tanh_rpe:
+            rpe = np.tanh(rpe)
+        return rpe
 
-    def learn(self, state, rpe):
+    def update(self, state, rpe):
         """Update the state value using reward prediction error."""
         self.value[state] += self.learning_rate * rpe
