@@ -80,7 +80,6 @@ class BaseAgent(ABC):
             rng=self.rng,
         )
            
-
         self.critic_syntax = Critic(
             self.n_states,
             lr_critic_syntax,

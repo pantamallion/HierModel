@@ -16,7 +16,7 @@ def random_init(n_states, n_syllables, rng, low=-0.001, high=0.001):
     return rng.uniform(low, high, size=(n_states, n_syllables + 1))
 
 
-def chain_init(n_states, n_syllables, rng, bias):
+def chain_init(n_states, n_syllables, rng, bias=0.01):
     """Initialize with a weak bias toward one random syllable chain."""
     logits = np.zeros((n_states, n_syllables + 1))
     order = np.concatenate(([0], rng.permutation(np.arange(1, n_syllables + 1))))

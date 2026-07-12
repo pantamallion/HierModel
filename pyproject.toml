@@ -5,6 +5,7 @@ description = "Sequence learning models and experiments for zebra finch song lea
 requires-python = ">=3.11"
 dependencies = [
 	"numpy",
+	"scipy",
 	"pyyaml",
 ]
 
