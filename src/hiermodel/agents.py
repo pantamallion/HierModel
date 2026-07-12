@@ -74,11 +74,12 @@ class BaseAgent(ABC):
         # so they act as dead weight and never influence behavior.
         self.actor_syntax = Actor(
             self.n_states,
-            n_dimensions,
+            self.n_states-1,
             epsilon_syntax,
             lr_actor_syntax,
             rng=self.rng,
         )
+           
 
         self.critic_syntax = Critic(
             self.n_states,
@@ -155,7 +156,7 @@ class BaseAgent(ABC):
         self.sequence_generator.bias_strongest_transitions(prevent_self_transition=False)
         self.sequence_generator.transition_logits = np.clip(self.sequence_generator.transition_logits, -2.3, 2.3)
         
-    def sing(self, consolidate, update=True):
+    def sing(self, consolidate, update_acoustic=True, update_syntax=True):
         """Generate one song and optionally update the model."""
 
         song = []
@@ -183,13 +184,15 @@ class BaseAgent(ABC):
             acoustic_rpe = self.critic_acoustic.rpe(state, acoustic_reward)
             syntax_rpe = self.critic_syntax.rpe(previous_state, syntax_reward)
 
-            if update:
+            if update_syntax:
+                self.actor_syntax.update(previous_state, syntax_action, syntax_rpe)
+                self.critic_syntax.update(previous_state, syntax_rpe)
+                
+            if update_acoustic:
                 self.actor_acoustic.update(state, acoustic_action, acoustic_rpe)
                 self.critic_acoustic.update(state, acoustic_rpe)
 
-                self.actor_syntax.update(previous_state, syntax_action, syntax_rpe)
-                self.critic_syntax.update(previous_state, syntax_rpe)
-
+        
             acoustic_rpes.append(acoustic_rpe)
             syntax_rpes.append(syntax_rpe)
 
@@ -199,8 +202,8 @@ class BaseAgent(ABC):
         return (
             np.asarray(song),
             np.asarray(states),
-            np.asarray(acoustic_rpes),
             np.asarray(syntax_rpes),
+            np.asarray(acoustic_rpes),
         )
   
         
@@ -248,11 +251,7 @@ class FlatAgent(BaseAgent):
         )
         
         ### Forces syntax loop to be fully inert
-        self.actor_syntax.epsilon = 0
-        self.actor_syntax.learning_rate = 0
-        self.actor_syntax.lesioned = True
         self.actor_syntax.policy = np.zeros_like(self.actor_syntax.policy)
-        self.critic_syntax.learning_rate = 0
         self.critic_syntax.value = np.zeros_like(self.critic_syntax.value)
     
     def reward_acoustic(self, syllable, state, position):
@@ -261,6 +260,12 @@ class FlatAgent(BaseAgent):
 
     def reward_syntax(self, song):
         return np.nan
+    
+    def sing(self, consolidate, update_acoustic=True, update_syntax=False):
+        """Generate one song; the syntax loop never updates, by design."""
+        return super().sing(consolidate=consolidate, 
+                            update_acoustic=update_acoustic, 
+                            update_syntax=False)
 
 class HierarchicalAgent(BaseAgent):
     """Agent with a learned, adaptive syntax policy on top of acoustic learning."""

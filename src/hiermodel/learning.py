@@ -44,7 +44,6 @@ class Critic:
 
     def rpe(self, state, reward):
         """Return reward prediction error."""
-        if reward is 
         rpe = reward - self.value[state]
         if self.tanh_rpe:
             rpe = np.tanh(rpe)

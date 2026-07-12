@@ -49,7 +49,7 @@ class SequenceGenerator:
     def step(self, syntax_action):
         """Choose the next syllable state."""
         # Column 0 is the unused start marker, so real states begin at column 1.
-        logits = self.transition_logits[self.state, 1:] + syntax_action
+        logits = self.transition_logits[self.state,1:] + syntax_action
         probs = softmax(logits)
 
         self.state = self.rng.choice(np.arange(1, self.n_states), p=probs)
