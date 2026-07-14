@@ -55,7 +55,7 @@ class SequenceGenerator:
         self.state = self.rng.choice(np.arange(1, self.n_states), p=probs)
         return self.state
 
-    def bias_strongest_transitions(self, prevent_self_transition=False):
+    def bias_strongest_transitions(self, prevent_self_transition):
         """Favor each row's strongest non-self transition and weaken the rest."""
         logits = self.transition_logits[:, 1:]
 
@@ -78,6 +78,8 @@ class SequenceGenerator:
         bias = np.full_like(logits, -self.sequence_bias)
         bias[np.arange(self.n_states), best_next_state] = self.sequence_bias
         logits += bias
+        
+        self.sequence_bias *= 2
 
 
 class MotorOutput:

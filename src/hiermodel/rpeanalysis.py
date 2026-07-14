@@ -410,17 +410,24 @@ def match_correct_incorrect_by_quality(
             match_pvals[s] = np.nan
 
     # A *high* KS p-value means the balanced groups are statistically
-    # indistinguishable -- i.e. the match succeeded. Flag anything below
-    # 0.05 (or NaN, meaning the test couldn't even be run) as a failed match.
+    # indistinguishable -- i.e. the match succeeded. Drop any state that
+    # failed to balance (KS p < 0.05, or undefined because too few
+    # renditions existed to run the test) -- comparisons downstream
+    # should not include a state whose correct/incorrect groups still
+    # differ in quality after matching.
     failed_states = [s for s, p in match_pvals.items() if not (p >= 0.05)]
     if failed_states:
         warnings.warn(
             f"Quality matching did not achieve a statistically indistinguishable "
             f"correct-vs-incorrect distribution for states {failed_states} "
-            f"(KS p < 0.05 or undefined) -- treat comparisons for these states "
-            f"with caution. match_pvals: "
+            f"(KS p < 0.05 or undefined) -- dropping all instances of these "
+            f"states from keep_correct/keep_incorrect. match_pvals: "
             f"{ {s: match_pvals[s] for s in failed_states} }"
         )
+
+        for s in failed_states:
+            keep_correct_flat[state_flat == s] = False
+            keep_incorrect_flat[state_flat == s] = False
 
     return (
         keep_correct_flat.reshape(shape),

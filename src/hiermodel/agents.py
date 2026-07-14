@@ -29,6 +29,7 @@ class BaseAgent(ABC):
         init_fn,
         motor_noise,
         tanh_rpe,
+        prevent_self_transition,
         rng=None,
         **init_kwargs,
     ):
@@ -39,6 +40,7 @@ class BaseAgent(ABC):
 
         self.reward_type = reward_type
         self.tanh_rpe = tanh_rpe
+        self.prevent_self_transition = prevent_self_transition
 
         self.sequence_generator = SequenceGenerator(
             n_syllables,
@@ -152,8 +154,8 @@ class BaseAgent(ABC):
         
         self.sequence_generator.transition_logits[:, 1:] += self.actor_syntax.policy
         
-        self.sequence_generator.bias_strongest_transitions(prevent_self_transition=False)
-        self.sequence_generator.transition_logits = np.clip(self.sequence_generator.transition_logits, -2.5, 2.5)
+        self.sequence_generator.bias_strongest_transitions(self.prevent_self_transition)
+        self.sequence_generator.transition_logits = np.clip(self.sequence_generator.transition_logits, -5, 5)
         
     def sing(self, consolidate, update_acoustic=True, update_syntax=True):
         """Generate one song and optionally update the model."""

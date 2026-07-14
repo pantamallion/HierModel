@@ -92,7 +92,7 @@ def plot_trajectory(
             ys.append(episode)
             point_colors.append(COLORS[state % len(COLORS)])
 
-        ax.scatter(xs, ys, marker="_", s=60, color=point_colors)
+        ax.scatter(xs, ys, marker=".", s=10, color=point_colors, alpha=0.3)
 
         if target_after is None or target_change_episode is None:
             draw_target_lines(ax, target, position, ymin=0, ymax=n_episodes - 1)

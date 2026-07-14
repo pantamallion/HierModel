@@ -30,6 +30,10 @@ class Actor:
             return
 
         self.policy[state] += self.learning_rate * rpe * action
+    
+    def lesion(self):
+        self.lesioned = True
+        self.policy = np.zeros_like(self.policy)
 
 
 class Critic:
