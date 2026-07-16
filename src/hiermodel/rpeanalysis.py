@@ -37,7 +37,7 @@ from hiermodel.utils import rmse
 # Step 1: assign each state to a target (acoustic + sequence)
 # ============================================================
 
-def assign_states_to_targets(songs, states, target, n_recent=100):
+def assign_targets(songs, states, target, n_recent=100):
     """Map each state to its closest acoustic target, using each state's
     median output over its most recent `n_recent` renditions.
 
@@ -92,7 +92,7 @@ def assign_states_to_targets(songs, states, target, n_recent=100):
 # Step 2: acoustic quality (absolute + relative) per rendition
 # ============================================================
 
-def compute_quality_scores(songs, states, state_to_target, target, window=10):
+def quality_scores(songs, states, state_to_target, target, window=10):
     """Absolute and relative acoustic quality for every rendition.
 
     Absolute quality = -||output - assigned target vector||  (higher = better)
@@ -153,7 +153,7 @@ def _lookup(mapping, keys, missing=-1):
     return np.vectorize(lambda k: mapping.get(k, missing))(keys)
 
 
-def rate_sequence_correctness(states, state_to_target, target_to_state):
+def rate_correctness(states, state_to_target, target_to_state):
     """For each non-initial state in each song, check whether its actual
     predecessor matches the predecessor implied by the target sequence.
 
@@ -219,7 +219,7 @@ def align_correctness(is_correct, undetermined, alignment):
 # Step 4: combine acoustic + syntax RPEs into one bulk signal
 # ============================================================
 
-def compute_bulk_rpe(acoustic_rpes, syntax_rpes, alignment):
+def make_bulk_rpe(acoustic_rpes, syntax_rpes, alignment):
     """Combine acoustic and syntax RPEs into a single bulk RPE per
     nonzero state (aligned to states[:, 1:]).
 
@@ -260,7 +260,7 @@ def compute_bulk_rpe(acoustic_rpes, syntax_rpes, alignment):
     raise ValueError(f"Unknown alignment {alignment!r}, expected 'time' or 'state'")
 
 
-def mean_subtract_bulk_rpe(bulk_rpe, states):
+def mean_subtract(bulk_rpe, states):
     """Subtract each state's own mean bulk RPE from its entries.
 
     For each nonzero state, computes the mean of that state's non-NaN
@@ -270,16 +270,16 @@ def mean_subtract_bulk_rpe(bulk_rpe, states):
     """
     bulk_rpe = np.asarray(bulk_rpe, dtype=float)
     use_states = states[:, 1:]
-    mean_subtracted = bulk_rpe.copy()
+    result = bulk_rpe.copy()
 
     for s in np.unique(use_states):
         mask = use_states == s
         state_vals = bulk_rpe[mask]
         finite_vals = state_vals[np.isfinite(state_vals)]
         state_mean = finite_vals.mean() if len(finite_vals) else np.nan
-        mean_subtracted[mask] = bulk_rpe[mask] - state_mean
+        result[mask] = bulk_rpe[mask] - state_mean
 
-    return mean_subtracted
+    return result
 
 
 # ============================================================
@@ -291,12 +291,14 @@ def mean_subtract_bulk_rpe(bulk_rpe, states):
 # would be confounded by quality. This subsamples each state's correct and
 # incorrect renditions so their relative_quality distributions are matched
 # (same quantile-binned counts), so any remaining bulk_rpe difference is
-# less likely to just be a quality difference in disguise.
+# less likely to just be a quality difference in disguise. Matching is
+# done separately per consolidation interval, so the correct/incorrect
+# balance holds within each interval, not just in the pooled total.
 
-def _match_two_groups_by_quantile(quality_a, quality_b, n_bins, rng):
-    """Core matching routine for a single state: given the relative_quality
-    values of two groups (e.g. correct vs incorrect renditions), subsample
-    both so their distributions line up.
+def _match_quantile(quality_a, quality_b, n_bins, rng):
+    """Core matching routine for one (state, interval) pair: given the
+    relative_quality values of two groups (e.g. correct vs incorrect
+    renditions), subsample both so their distributions line up.
 
     Quantile bin edges are computed on the *pooled* values so both groups
     are judged against the same scale, then within each bin only
@@ -336,20 +338,29 @@ def _match_two_groups_by_quantile(quality_a, quality_b, n_bins, rng):
     return np.concatenate(keep_a), np.concatenate(keep_b)
 
 
-def match_correct_incorrect_by_quality(
-    states, is_correct, undetermined, relative_quality, n_bins=10, seed=0,
+def match_by_quality(
+    states, is_correct, undetermined, relative_quality, consolidation_interval,
+    n_bins=10, seed=0,
 ):
     """For each nonzero state, subsample correct and incorrect renditions
-    so their relative_quality distributions are matched.
+    so their relative_quality distributions are matched -- and so that,
+    within each consolidation interval, the same number of correct and
+    incorrect renditions are kept (matching happens per (state, interval)
+    pair, not just per state overall). Any state that fails to balance is
+    dropped entirely (see below).
 
     Parameters
     ----------
     states : (n_episodes, n_syllables + 1) int array
-    is_correct, undetermined : from rate_sequence_correctness (already
-        passed through align_correctness for the alignment in use).
-    relative_quality : from compute_quality_scores. NaN entries (a
-        state's first `window` renditions) are excluded automatically.
-    n_bins : number of quantile bins to match the two distributions on.
+    is_correct, undetermined : from rate_correctness (already passed
+        through align_correctness for the alignment in use).
+    relative_quality : from quality_scores. NaN entries (a state's first
+        `window` renditions) are excluded automatically.
+    consolidation_interval : int
+        Episodes are grouped into consolidation-interval-sized chunks
+        (episode // consolidation_interval) before matching.
+    n_bins : number of quantile bins to match the two distributions on,
+        computed per (state, interval) pair.
     seed : for reproducible subsampling.
 
     Returns
@@ -359,20 +370,31 @@ def match_correct_incorrect_by_quality(
         True in at most one of these two.
     match_pvals : dict[int, float]
         Per-state KS-test p-value comparing the *kept* correct vs
-        incorrect relative_quality distributions -- a diagnostic that the
-        match worked (a large p-value means the two are statistically
-        indistinguishable, as intended). NaN where too few kept
-        renditions existed on one side to run the test.
+        incorrect relative_quality distributions, pooled across all of
+        that state's intervals -- a diagnostic that the match worked. A
+        *high* p-value means the match succeeded (statistically
+        indistinguishable). NaN where too few kept renditions existed on
+        one side to run the test. States with p < 0.05 (or NaN) have all
+        their renditions dropped from keep_correct/keep_incorrect, since
+        the match failed for them -- comparisons downstream should not
+        include a state whose groups still differ in quality.
     """
     rng = np.random.default_rng(seed)
     use_states = states[:, 1:]
+    n_episodes, n_syllables = use_states.shape
 
     valid = ~undetermined & np.isfinite(relative_quality)
     is_correct_valid = valid & is_correct
     is_incorrect_valid = valid & ~is_correct
 
+    # Which consolidation interval each rendition's episode falls into,
+    # broadcast to the same shape as everything else.
+    episode_idx = np.arange(n_episodes)[:, None]
+    interval_id = np.broadcast_to(episode_idx // consolidation_interval, use_states.shape)
+
     shape = use_states.shape
     state_flat = use_states.ravel()
+    interval_flat = interval_id.ravel()
     quality_flat = relative_quality.ravel()
     correct_flat = is_correct_valid.ravel()
     incorrect_flat = is_incorrect_valid.ravel()
@@ -382,21 +404,34 @@ def match_correct_incorrect_by_quality(
     match_pvals = {}
 
     for s in np.unique(state_flat[valid.ravel()]):
-        correct_positions = np.flatnonzero((state_flat == s) & correct_flat)
-        incorrect_positions = np.flatnonzero((state_flat == s) & incorrect_flat)
+        state_mask = state_flat == s
+        kept_correct_all = []
+        kept_incorrect_all = []
 
-        if len(correct_positions) == 0 or len(incorrect_positions) == 0:
-            continue  # nothing to match for this state
+        for interval in np.unique(interval_flat[state_mask]):
+            interval_mask = state_mask & (interval_flat == interval)
 
-        keep_idx_correct, keep_idx_incorrect = _match_two_groups_by_quantile(
-            quality_flat[correct_positions],
-            quality_flat[incorrect_positions],
-            n_bins=n_bins,
-            rng=rng,
-        )
+            correct_positions = np.flatnonzero(interval_mask & correct_flat)
+            incorrect_positions = np.flatnonzero(interval_mask & incorrect_flat)
 
-        kept_correct_positions = correct_positions[keep_idx_correct]
-        kept_incorrect_positions = incorrect_positions[keep_idx_incorrect]
+            if len(correct_positions) == 0 or len(incorrect_positions) == 0:
+                continue  # nothing to match for this state/interval
+
+            keep_idx_correct, keep_idx_incorrect = _match_quantile(
+                quality_flat[correct_positions],
+                quality_flat[incorrect_positions],
+                n_bins=n_bins,
+                rng=rng,
+            )
+
+            kept_correct_all.append(correct_positions[keep_idx_correct])
+            kept_incorrect_all.append(incorrect_positions[keep_idx_incorrect])
+
+        if not kept_correct_all:
+            continue  # no interval had both correct and incorrect for this state
+
+        kept_correct_positions = np.concatenate(kept_correct_all)
+        kept_incorrect_positions = np.concatenate(kept_incorrect_all)
 
         keep_correct_flat[kept_correct_positions] = True
         keep_incorrect_flat[kept_incorrect_positions] = True
@@ -409,12 +444,6 @@ def match_correct_incorrect_by_quality(
         else:
             match_pvals[s] = np.nan
 
-    # A *high* KS p-value means the balanced groups are statistically
-    # indistinguishable -- i.e. the match succeeded. Drop any state that
-    # failed to balance (KS p < 0.05, or undefined because too few
-    # renditions existed to run the test) -- comparisons downstream
-    # should not include a state whose correct/incorrect groups still
-    # differ in quality after matching.
     failed_states = [s for s, p in match_pvals.items() if not (p >= 0.05)]
     if failed_states:
         warnings.warn(
@@ -442,36 +471,40 @@ def match_correct_incorrect_by_quality(
 
 def analyze(
     songs, states, target, acoustic_rpes, syntax_rpes,
-    alignment="time", mean_subtract=False, window=10, n_recent=100,
-    n_bins=10, seed=0,
+    alignment, mean_subtract_bulk, consolidation_interval,
+    window=10, n_recent=100, n_bins=10, seed=0,
 ):
     """Full pipeline: songs, bulk RPE, relative quality, sequence
     correctness, and a quality-matched correct/incorrect balancing mask,
     all aligned to the same convention.
+
+    mean_subtract_bulk : bool
+        Whether to mean-subtract bulk_rpe per state (see `mean_subtract`).
 
     Returns
     -------
     dict with keys: songs, bulk_rpe, relative_quality, is_correct,
     undetermined, collisions, keep_correct, keep_incorrect, match_pvals.
     """
-    state_to_target, target_to_state, _, collisions = assign_states_to_targets(
+    state_to_target, target_to_state, _, collisions = assign_targets(
         songs, states, target, n_recent=n_recent
     )
-    _, relative_quality = compute_quality_scores(
+    _, relative_quality = quality_scores(
         songs, states, state_to_target, target, window=window
     )
-    is_correct, undetermined = rate_sequence_correctness(
+    is_correct, undetermined = rate_correctness(
         states, state_to_target, target_to_state
     )
     is_correct, undetermined = align_correctness(is_correct, undetermined, alignment)
 
-    keep_correct, keep_incorrect, match_pvals = match_correct_incorrect_by_quality(
-        states, is_correct, undetermined, relative_quality, n_bins=n_bins, seed=seed
+    keep_correct, keep_incorrect, match_pvals = match_by_quality(
+        states, is_correct, undetermined, relative_quality, consolidation_interval,
+        n_bins=n_bins, seed=seed,
     )
 
-    bulk_rpe = compute_bulk_rpe(acoustic_rpes, syntax_rpes, alignment)
-    if mean_subtract:
-        bulk_rpe = mean_subtract_bulk_rpe(bulk_rpe, states)
+    bulk_rpe = make_bulk_rpe(acoustic_rpes, syntax_rpes, alignment)
+    if mean_subtract_bulk:
+        bulk_rpe = mean_subtract(bulk_rpe, states)
 
     return {
         "songs": songs,
@@ -484,3 +517,4 @@ def analyze(
         "keep_incorrect": keep_incorrect,
         "match_pvals": match_pvals,
     }
+    

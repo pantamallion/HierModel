@@ -10,11 +10,7 @@ from pathlib import Path
 import numpy as np
 
 from hiermodel.agents import HierarchicalAgent, FlatAgent
-from hiermodel.plotting import (
-    plot_trajectory,
-    plot_rpe_effects,
-    plot_state_transition_matrices_by_interval,
-)
+from hiermodel.plotting import plot_trajectory, plot_rpe, plot_transitions, rpe_stats
 from hiermodel.rpeanalysis import analyze
 
 
@@ -22,7 +18,7 @@ from hiermodel.rpeanalysis import analyze
 # Target / initial sequence generation
 # ============================================================
 
-def make_target_sequence(n_syllables, n_dimensions, target_mean, target_std, rng_seed):
+def make_target(n_syllables, n_dimensions, target_mean, target_std, rng_seed):
     """Make target syllable vectors from a normal distribution."""
     rng = np.random.default_rng(rng_seed)
     target_sequence = rng.normal(
@@ -33,7 +29,7 @@ def make_target_sequence(n_syllables, n_dimensions, target_mean, target_std, rng
     return np.abs(target_sequence)
 
 
-def make_initial_sequence(n_syllables, n_dimensions, input_scale, rng_seed):
+def make_initial(n_syllables, n_dimensions, input_scale, rng_seed):
     """Make an initial motor output: one random vector, repeated for every syllable."""
     rng = np.random.default_rng(rng_seed)
     initial_seed = rng.normal(size=n_dimensions)
@@ -59,20 +55,20 @@ def make_new_target(target, target_std, rng_seed=None):
 # Model construction
 # ============================================================
 
-def initialize_models(params):
+def init_models(params):
     """Create the target sequence, initial motor output, and matched
     HierarchicalAgent + FlatAgent for an experiment.
 
     Returns a dict with keys: "initial", "target", "hiermodel", "flatmodel".
     """
-    initial = make_initial_sequence(
+    initial = make_initial(
         n_syllables=params["n_syllables"],
         n_dimensions=params["n_dimensions"],
         input_scale=params["input_scale"],
         rng_seed=params["seed"] + 1,
     )
 
-    target = make_target_sequence(
+    target = make_target(
         n_syllables=params["n_syllables"],
         n_dimensions=params["n_dimensions"],
         target_mean=params["target_mean"],
@@ -93,6 +89,7 @@ def initialize_models(params):
         lr_actor_syntax=params["lr_actor_syntax"],
         lr_critic_syntax=params["lr_critic_syntax"],
         sequence_bias=params["sequence_bias"],
+        sequence_bias_scale=params["sequence_bias_scale_hier"],
         init_fn=params["init_fn"],
         motor_noise=params["motor_noise"],
         tanh_rpe=params["tanh_rpe"],
@@ -110,6 +107,7 @@ def initialize_models(params):
         lr_actor_acoustic=params["lr_actor_acoustic"],
         lr_critic_acoustic=params["lr_critic_acoustic"],
         sequence_bias=params["sequence_bias"],
+        sequence_bias_scale=params["sequence_bias_scale_flat"],
         init_fn=params["init_fn"],
         motor_noise=params["motor_noise"],
         tanh_rpe=params["tanh_rpe"],
@@ -195,7 +193,7 @@ def make_output_dir(base_name):
     return out_dir
 
 
-def params_to_json_safe(params):
+def to_json_safe(params):
     """Return a copy of params with any non-JSON-serializable values
     (e.g. functions like init_fn) converted to a readable string, so the
     whole dict can be saved as JSON for the experiment record.
@@ -211,10 +209,10 @@ def params_to_json_safe(params):
     return safe
 
 
-def save_params(params, out_dir):
+def save_params(params, out_dir, filename="params.json"):
     """Save params as a human-readable JSON file in out_dir."""
-    safe_params = params_to_json_safe(params)
-    with open(out_dir / "params.json", "w") as f:
+    safe_params = to_json_safe(params)
+    with open(out_dir / filename, "w") as f:
         json.dump(safe_params, f, indent=2)
 
 
@@ -222,7 +220,7 @@ def save_params(params, out_dir):
 # Concatenating multi-phase results
 # ============================================================
 
-def concatenate_results(results_list):
+def concat_results(results_list):
     """Concatenate results from sequential run_model calls into one
     continuous results dict (e.g. pre-perturbation + post-perturbation
     phases of the same model).
@@ -257,13 +255,13 @@ def concatenate_results(results_list):
 # Analyze + plot an already-complete results dict
 # ============================================================
 
-def analyze_and_plot(
+def analyze_plot(
     results, name, target, params, out_dir,
     include_trajectory=True, include_rpe=True, include_transitions=False,
 ):
     """Analyze and plot an already-complete results dict (from
-    `run_model`, or `concatenate_results` across multiple phases). Does
-    not run any training itself -- run the model(s) first, perturb /
+    `run_model`, or `concat_results` across multiple phases). Does not
+    run any training itself -- run the model(s) first, perturb /
     concatenate as needed, then call this once on the final results.
 
     Returns `results` unchanged, for convenience chaining.
@@ -295,11 +293,12 @@ def analyze_and_plot(
                 acoustic_rpes_arr,
                 syntax_rpes_arr,
                 alignment=alignment,
-                mean_subtract=params["mean_subtract"],
+                mean_subtract_bulk=params["mean_subtract"],
+                consolidation_interval=params["consolidation_interval"],
             )
             print(f"[{name}] ({alignment}) collisions:", analysis["collisions"])
 
-            plot_rpe_effects(
+            plot_rpe(
                 state=states_arr[:, 1:],
                 relative_quality=analysis["relative_quality"],
                 is_correct=analysis["is_correct"],
@@ -319,7 +318,7 @@ def analyze_and_plot(
 
     if include_transitions:
         states_arr = np.stack(results["states"])
-        plot_state_transition_matrices_by_interval(
+        plot_transitions(
             states_arr,
             consolidation_interval=params["consolidation_interval"],
             experiment_name=f"{params.get('experiment_name', 'Experiment')}: {name}",
@@ -329,3 +328,42 @@ def analyze_and_plot(
         print(f"[{name}] saved transition_matrices plot")
 
     return results
+
+
+def analyze_run(results, target, alignment, mean_subtract, consolidation_interval,
+                 exclude_first_n_episodes=0, exclude_last_n_episodes=0):
+    songs_arr = np.stack(results["songs"])
+    states_arr = np.stack(results["states"])
+    acoustic_rpes_arr = np.stack(results["rpe_acoustic"])
+    syntax_rpes_arr = np.stack(results["rpe_syntax"])
+
+    n_episodes = songs_arr.shape[0]  # confirm this is really the episode axis
+
+    
+    start = exclude_first_n_episodes
+    end = n_episodes - exclude_last_n_episodes
+
+    songs_arr = songs_arr[start:end]
+    states_arr = states_arr[start:end]
+    acoustic_rpes_arr = acoustic_rpes_arr[start:end]
+    syntax_rpes_arr = syntax_rpes_arr[start:end]
+
+
+    analysis = analyze(
+        songs_arr, states_arr, target, acoustic_rpes_arr, syntax_rpes_arr,
+        alignment=alignment,
+        mean_subtract_bulk=mean_subtract,
+        consolidation_interval=consolidation_interval,
+    )
+
+    stats = rpe_stats(
+        state=states_arr[:, 1:],
+        relative_quality=analysis["relative_quality"],
+        is_correct=analysis["is_correct"],
+        undetermined=analysis["undetermined"],
+        bulk_rpe=analysis["bulk_rpe"],
+        keep_correct=analysis["keep_correct"],
+        keep_incorrect=analysis["keep_incorrect"],
+    )
+
+    return stats, analysis["match_pvals"], analysis["collisions"]

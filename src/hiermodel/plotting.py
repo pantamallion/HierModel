@@ -1,4 +1,6 @@
-"""Plotting utilities for song trajectories and RPE effects over training."""
+"""Plotting utilities for song trajectories, RPE effects, and transition
+matrices over training.
+"""
 
 from pathlib import Path
 
@@ -92,7 +94,7 @@ def plot_trajectory(
             ys.append(episode)
             point_colors.append(COLORS[state % len(COLORS)])
 
-        ax.scatter(xs, ys, marker=".", s=10, color=point_colors, alpha=0.3)
+        ax.scatter(xs, ys, marker=".", s=5, color=point_colors, alpha=0.5)
 
         if target_after is None or target_change_episode is None:
             draw_target_lines(ax, target, position, ymin=0, ymax=n_episodes - 1)
@@ -152,22 +154,15 @@ def plot_trajectory(
 
 
 # ============================================================
-# RPE effects plot
+# Shared helpers for the RPE-effects panels
 # ============================================================
-#
-# Produces a 5-panel superplot comparing mean bulk RPE across
-# quality-split and correctness-split groups, for every nonzero state.
 #
 # All input arrays (state, relative_quality, is_correct, undetermined,
 # bulk_rpe, keep_correct, keep_incorrect) are expected to be shaped
 # (n_episodes, n_syllables) and aligned to states[:, 1:] -- the same
-# convention used throughout this analysis. `state` here is that aligned
-# array (e.g. states[:, 1:] itself), NOT the raw
+# convention used throughout rpeanalysis.py. `state` here is that
+# aligned array (e.g. states[:, 1:] itself), NOT the raw
 # (n_episodes, n_syllables + 1) states array.
-#
-# keep_correct, keep_incorrect, and match_pvals should come directly from
-# `analyze()`'s output -- not recomputed here, since this function only
-# has the already-aligned `state` array.
 
 def _paired_ttest(a, b):
     """Two-tailed paired t-test across per-state means, dropping any state
@@ -240,10 +235,53 @@ def _quality_split_means(state_flat, quality_flat, bulk_flat, extra_mask, qualit
     return np.array(kept_states), np.array(further_means), np.array(closer_means)
 
 
-def _plot_panel(ax, states, left_means, right_means, left_label, right_label, title_lines):
+def rpe_stats(state, relative_quality, is_correct, undetermined, bulk_rpe,
+              keep_correct, keep_incorrect, quality_pct=10):
+    """Compute the 5 RPE-effect analyses' per-state (further/closer or
+    incorrect/correct) mean bulk_rpe values for one run, without
+    plotting. Each value is a (states, left_means, right_means) tuple.
+
+    Returns a dict with keys: acoustic_all, acoustic_correct,
+    acoustic_incorrect, syntax_all, syntax_balanced.
+    """
+    state_flat = state.ravel()
+    quality_flat = relative_quality.ravel()
+    correct_flat = is_correct.ravel()
+    determined_flat = ~undetermined.ravel()
+    bulk_flat = bulk_rpe.ravel()
+    finite_bulk_flat = np.isfinite(bulk_flat)
+
+    all_states = np.unique(state_flat)
+
+    mask_all = finite_bulk_flat
+    mask_correct = finite_bulk_flat & determined_flat & correct_flat
+    mask_incorrect = finite_bulk_flat & determined_flat & ~correct_flat
+    balanced_correct = keep_correct.ravel() & finite_bulk_flat
+    balanced_incorrect = keep_incorrect.ravel() & finite_bulk_flat
+
+    return {
+        "acoustic_all": _quality_split_means(state_flat, quality_flat, bulk_flat, mask_all, quality_pct, all_states),
+        "acoustic_correct": _quality_split_means(state_flat, quality_flat, bulk_flat, mask_correct, quality_pct, all_states),
+        "acoustic_incorrect": _quality_split_means(state_flat, quality_flat, bulk_flat, mask_incorrect, quality_pct, all_states),
+        "syntax_all": _state_group_means(state_flat, bulk_flat, mask_incorrect, mask_correct, all_states),
+        "syntax_balanced": _state_group_means(state_flat, bulk_flat, balanced_incorrect, balanced_correct, all_states),
+    }
+
+
+_PANEL_NAMES = ["acoustic_all", "acoustic_correct", "acoustic_incorrect", "syntax_all", "syntax_balanced"]
+_PANEL_TITLES = {
+    "acoustic_all": (["Acoustic Effect"], "Further", "Closer"),
+    "acoustic_correct": (["Acoustic Effect,", "Correct Sequence"], "Further", "Closer"),
+    "acoustic_incorrect": (["Acoustic Effect,", "Incorrect Sequence"], "Further", "Closer"),
+    "syntax_all": (["Syntax Effect (all)"], "Incorrect", "Correct"),
+    "syntax_balanced": (["Syntax Effect (balanced)"], "Incorrect", "Correct"),
+}
+
+
+def _plot_panel(ax, labels, left_means, right_means, left_label, right_label, title_lines):
     """Draw one paired-dot panel: red dots (left) connected by a gray line
-    to blue dots (right), each labeled with its state number."""
-    x_left, x_right = -0.18, 0.18
+    to blue dots (right), each labeled."""
+    x_left, x_right = -0.25, 0.25
     bad_color, good_color = "#D62728", "#1F77B4"
 
     for l, r in zip(left_means, right_means):
@@ -254,78 +292,52 @@ def _plot_panel(ax, states, left_means, right_means, left_label, right_label, ti
     ax.scatter(np.full_like(right_means, x_right, dtype=float), right_means, color=good_color, zorder=3)
 
     rng = np.random.default_rng(0)
-    jitter_scale = 0.03
-    label_offset = 0.06
-    jitters = rng.uniform(-jitter_scale, jitter_scale, size=len(states))
+    jitter_scale = 0.06
+    label_offset = 0.1
+    jitters = rng.uniform(-jitter_scale, jitter_scale, size=len(labels))
 
-    for i, s in enumerate(states):
+    for i, label in enumerate(labels):
         if np.isfinite(left_means[i]):
-            ax.text(x_left - label_offset + jitters[i], left_means[i], str(s),
+            ax.text(x_left - label_offset + jitters[i], left_means[i], str(label),
                      fontsize=8, ha="right", va="center")
         if np.isfinite(right_means[i]):
-            ax.text(x_right + label_offset + jitters[i], right_means[i], str(s),
+            ax.text(x_right + label_offset + jitters[i], right_means[i], str(label),
                      fontsize=8, ha="left", va="center")
 
     ax.axhline(0, color="k", linestyle="--", linewidth=1)
-    ax.set_xlim(-0.45, 0.45)
+    ax.set_xlim(-0.6, 0.6)
     ax.set_xticks([x_left, x_right])
     ax.set_xticklabels([left_label, right_label])
     ax.set_title("\n".join(title_lines), fontsize=10)
     ax.spines[["top", "right"]].set_visible(False)
 
 
-def plot_rpe_effects(
-    state,
-    relative_quality,
-    is_correct,
-    undetermined,
-    bulk_rpe,
-    keep_correct,
-    keep_incorrect,
-    match_pvals,
-    experiment_name,
-    alignment,
-    mean_subtracted=False,
-    exclude_first_n_episodes=0,
-    exclude_last_n_episodes=0,
-    quality_pct=10,
-    save_path=None,
-    show=True,
-):
-    """Produce the 5-panel bulk-RPE comparison superplot.
+# ============================================================
+# RPE effects plot (single run)
+# ============================================================
 
-    Parameters
-    ----------
+def plot_rpe(
     state, relative_quality, is_correct, undetermined, bulk_rpe,
-    keep_correct, keep_incorrect : (n_episodes, n_syllables) arrays
-        aligned to states[:, 1:], as produced by `analyze()`.
+    keep_correct, keep_incorrect, match_pvals,
+    experiment_name, alignment, mean_subtracted=False,
+    exclude_first_n_episodes=0, exclude_last_n_episodes=0,
+    quality_pct=10, save_path=None, show=True,
+):
+    """Produce the 5-panel bulk-RPE comparison superplot for one run.
+
     match_pvals : dict[int, float]
         Per-state KS-test p-value from `analyze()`'s balancing step. Note:
-        if you exclude episodes here (below), these p-values still
-        reflect the *original, unsliced* balance -- they are not
-        recomputed for the excluded range. For a fully consistent
-        picture, exclude episodes before calling `analyze()` instead.
-    experiment_name : str
-        Used as the figure's suptitle.
-    alignment : str
-        Just for display -- printed under the title as a reminder of
-        which bulk_rpe alignment was used. Purely cosmetic; changing this
-        does not change any computation.
-    mean_subtracted : bool
-        Just for display -- states whether `bulk_rpe` was passed in
-        already mean-subtracted (see `mean_subtract_bulk_rpe`). Purely
-        cosmetic; changing this does not change any computation.
+        if you exclude episodes here, these p-values still reflect the
+        *original, unsliced* balance -- they are not recomputed for the
+        excluded range. For a fully consistent picture, exclude episodes
+        before calling `analyze()` instead.
+    alignment, mean_subtracted : just for display in the title, purely
+        cosmetic -- changing them does not change any computation.
     exclude_first_n_episodes, exclude_last_n_episodes : int
-        Number of *episodes* (rows) to drop from the start/end before
-        analysis. A count, not a proportion.
-    quality_pct : number
-        Percentile for the further/closer quality split in panels 1-3
-        (default 10 -> bottom 10% vs top 10%).
-    save_path : str, optional
-        If given, saves the figure here (creating parent directories as
-        needed).
-    show : bool
-        Whether to display the figure interactively.
+        Number of *episodes* (rows) to drop from the start/end. A count,
+        not a proportion.
+    quality_pct : percentile for the further/closer quality split in
+        panels 1-3 (default 10 -> bottom 10% vs top 10%).
 
     Returns
     -------
@@ -341,46 +353,13 @@ def plot_rpe_effects(
     keep_correct = keep_correct[sl]
     keep_incorrect = keep_incorrect[sl]
 
-    state_flat = state.ravel()
-    quality_flat = relative_quality.ravel()
-    correct_flat = is_correct.ravel()
-    determined_flat = ~undetermined.ravel()
-    bulk_flat = bulk_rpe.ravel()
-    finite_bulk_flat = np.isfinite(bulk_flat)
+    stats = rpe_stats(state, relative_quality, is_correct, undetermined,
+                       bulk_rpe, keep_correct, keep_incorrect, quality_pct)
 
-    all_states = np.unique(state_flat)
-
-    mask_all = finite_bulk_flat
-    mask_correct = finite_bulk_flat & determined_flat & correct_flat
-    mask_incorrect = finite_bulk_flat & determined_flat & ~correct_flat
-
-    s1_states, s1_further, s1_closer = _quality_split_means(
-        state_flat, quality_flat, bulk_flat, mask_all, quality_pct, all_states,
-    )
-    _, s1_p = _paired_ttest(s1_further, s1_closer)
-
-    s2_states, s2_further, s2_closer = _quality_split_means(
-        state_flat, quality_flat, bulk_flat, mask_correct, quality_pct, all_states,
-    )
-    _, s2_p = _paired_ttest(s2_further, s2_closer)
-
-    s3_states, s3_further, s3_closer = _quality_split_means(
-        state_flat, quality_flat, bulk_flat, mask_incorrect, quality_pct, all_states,
-    )
-    _, s3_p = _paired_ttest(s3_further, s3_closer)
-
-    s4_states, s4_incorrect, s4_correct = _state_group_means(
-        state_flat, bulk_flat, mask_incorrect, mask_correct, all_states,
-    )
-    _, s4_p = _paired_ttest(s4_incorrect, s4_correct)
-
-    balanced_mask_correct = keep_correct.ravel() & finite_bulk_flat
-    balanced_mask_incorrect = keep_incorrect.ravel() & finite_bulk_flat
-
-    s5_states, s5_incorrect, s5_correct = _state_group_means(
-        state_flat, bulk_flat, balanced_mask_incorrect, balanced_mask_correct, all_states,
-    )
-    _, s5_p = _paired_ttest(s5_incorrect, s5_correct)
+    p_values = {}
+    for name in _PANEL_NAMES:
+        _, p = _paired_ttest(stats[name][1], stats[name][2])
+        p_values[name] = p
 
     balance_pvals = np.array(list(match_pvals.values()), dtype=float)
     balance_pval_mean = np.nanmean(balance_pvals) if balance_pvals.size else np.nan
@@ -393,34 +372,24 @@ def plot_rpe_effects(
     fig.text(0.5, 0.885, f"alignment: {alignment}, mean subtracted: {mean_subtracted}",
               ha="center", va="center", fontsize=9, style="italic")
 
-    _plot_panel(axes[0], s1_states, s1_further, s1_closer, "Further", "Closer",
-                ["Acoustic Effect", f"p = {s1_p:.3g}"])
-    _plot_panel(axes[1], s2_states, s2_further, s2_closer, "Further", "Closer",
-                ["Acoustic Effect,", "Correct Sequence", f"p = {s2_p:.3g}"])
-    _plot_panel(axes[2], s3_states, s3_further, s3_closer, "Further", "Closer",
-                ["Acoustic Effect,", "Incorrect Sequence", f"p = {s3_p:.3g}"])
-    _plot_panel(axes[3], s4_states, s4_incorrect, s4_correct, "Incorrect", "Correct",
-                ["Syntax Effect (all)", f"p = {s4_p:.3g}"])
-    _plot_panel(axes[4], s5_states, s5_incorrect, s5_correct, "Incorrect", "Correct",
-                ["Syntax Effect (balanced)", f"p = {s5_p:.3g}",
-                 f"balance KS p = {balance_pval_mean:.3g} \u00b1 {balance_pval_std:.3g}"])
+    for i, name in enumerate(_PANEL_NAMES):
+        states_i, left, right = stats[name]
+        extra_lines, left_label, right_label = _PANEL_TITLES[name]
+        title_lines = extra_lines + [f"p = {p_values[name]:.3g}"]
+        if name == "syntax_balanced":
+            title_lines.append(f"balance KS p = {balance_pval_mean:.3g} \u00b1 {balance_pval_std:.3g}")
+        _plot_panel(axes[i], states_i, left, right, left_label, right_label, title_lines)
 
     axes[0].set_ylabel("Mean Bulk RPE")
-
     fig.subplots_adjust(left=0.06, right=0.98, bottom=0.15, top=0.68, wspace=0.35)
 
-    stats = {
-        "acoustic_all": {"states": s1_states, "further": s1_further, "closer": s1_closer, "pval": s1_p},
-        "acoustic_correct": {"states": s2_states, "further": s2_further, "closer": s2_closer, "pval": s2_p},
-        "acoustic_incorrect": {"states": s3_states, "further": s3_further, "closer": s3_closer, "pval": s3_p},
-        "syntax_all": {"states": s4_states, "incorrect": s4_incorrect, "correct": s4_correct, "pval": s4_p},
-        "syntax_balanced": {
-            "states": s5_states, "incorrect": s5_incorrect, "correct": s5_correct, "pval": s5_p,
-            "balance_pvals": match_pvals,
-            "balance_pval_mean": balance_pval_mean,
-            "balance_pval_std": balance_pval_std,
-        },
+    stats_out = {
+        name: {"states": s, "left": l, "right": r, "pval": p_values[name]}
+        for name, (s, l, r) in stats.items()
     }
+    stats_out["syntax_balanced"]["balance_pvals"] = match_pvals
+    stats_out["syntax_balanced"]["balance_pval_mean"] = balance_pval_mean
+    stats_out["syntax_balanced"]["balance_pval_std"] = balance_pval_std
 
     if save_path is not None:
         Path(save_path).parent.mkdir(parents=True, exist_ok=True)
@@ -431,18 +400,97 @@ def plot_rpe_effects(
     else:
         plt.close(fig)
 
-    return fig, axes, stats
+    return fig, axes, stats_out
+
+
+# ============================================================
+# RPE effects plot (pooled across multiple runs)
+# ============================================================
+
+def plot_pooled_rpe(
+    indexed_run_stats, match_pvals_list, experiment_name, alignment,
+     exclude_first_n_episodes, exclude_last_n_episodes, mean_subtracted=False,
+    save_path=None, show=True,
+):
+    """Pool per-run RPE-effect stats (from `rpe_stats`, one dict per run)
+    and plot the 5-panel superplot on the pooled data.
+
+    indexed_run_stats : list of (run_idx, stats_dict)
+        stats_dict as returned by `rpe_stats`. Each state from each run
+        is labeled "{run_idx}-{state}" so identical state numbers from
+        different runs/animals are distinguishable as separate points,
+        not conflated.
+    match_pvals_list : list of dict[int, float]
+        One match_pvals dict per run, pooled for the balance-diagnostic
+        summary shown on panel 5.
+    exclude_first_n_episodes, exclude_last_n_episodes : int
+        Episode-exclusion window applied before pooling, shown here for
+        reference only -- the actual exclusion must already have happened
+        upstream (e.g. in analyze_run) before stats were computed.
+    """
+    pooled = {name: {"labels": [], "left": [], "right": []} for name in _PANEL_NAMES}
+
+    for run_idx, run_stats in indexed_run_stats:
+        for name in _PANEL_NAMES:
+            states, left, right = run_stats[name]
+            labels = [f"{run_idx}-{int(s)}" for s in states]
+            pooled[name]["labels"].extend(labels)
+            pooled[name]["left"].append(left)
+            pooled[name]["right"].append(right)
+
+    for name in _PANEL_NAMES:
+        pooled[name]["labels"] = np.array(pooled[name]["labels"], dtype=object)
+        pooled[name]["left"] = np.concatenate(pooled[name]["left"]) if pooled[name]["left"] else np.array([])
+        pooled[name]["right"] = np.concatenate(pooled[name]["right"]) if pooled[name]["right"] else np.array([])
+
+    p_values = {}
+    for name in _PANEL_NAMES:
+        _, p = _paired_ttest(pooled[name]["left"], pooled[name]["right"])
+        p_values[name] = p
+
+    all_balance_pvals = np.array(
+        [p for match_pvals in match_pvals_list for p in match_pvals.values()], dtype=float,
+    )
+    balance_pval_mean = np.nanmean(all_balance_pvals) if all_balance_pvals.size else np.nan
+    balance_pval_std = np.nanstd(all_balance_pvals) if all_balance_pvals.size else np.nan
+
+    fig, axes = plt.subplots(1, 5, figsize=(20, 4.5), sharey=False)
+    fig.suptitle(experiment_name, fontsize=14, fontweight="bold", y=0.99)
+    fig.text(0.5, 0.92, f"pooled across {len(indexed_run_stats)} runs",
+              ha="center", va="center", fontsize=10)
+    fig.text(0.5, 0.885, f"alignment: {alignment}, mean subtracted: {mean_subtracted}",
+              ha="center", va="center", fontsize=9, style="italic")
+    fig.text(0.5, 0.85,
+              f"excluded first {exclude_first_n_episodes} / last {exclude_last_n_episodes} episodes",
+              ha="center", va="center", fontsize=9, style="italic")
+
+    for i, name in enumerate(_PANEL_NAMES):
+        extra_lines, left_label, right_label = _PANEL_TITLES[name]
+        title_lines = extra_lines + [f"p = {p_values[name]:.3g}"]
+        if name == "syntax_balanced":
+            title_lines.append(f"balance KS p = {balance_pval_mean:.3g} \u00b1 {balance_pval_std:.3g}")
+        _plot_panel(axes[i], pooled[name]["labels"], pooled[name]["left"], pooled[name]["right"],
+                    left_label, right_label, title_lines)
+
+    axes[0].set_ylabel("Mean Bulk RPE")
+    fig.subplots_adjust(left=0.05, right=0.98, bottom=0.15, top=0.65, wspace=0.45)
+
+    if save_path is not None:
+        Path(save_path).parent.mkdir(parents=True, exist_ok=True)
+        fig.savefig(save_path, dpi=200, bbox_inches="tight")
+
+    if show:
+        plt.show()
+    else:
+        plt.close(fig)
+
+    return fig, axes, {"p_values": p_values, "balance_pval_mean": balance_pval_mean, "balance_pval_std": balance_pval_std}
 
 # ============================================================
 # Transition matrices
 # ============================================================
 
-def make_state_transition_matrix_for_episodes(
-    states_chunk,
-    n_states,
-    normalize="row",
-    min_transitions=15,
-):
+def make_transition_matrix(states_chunk, n_states, normalize="row", min_transitions=15):
     """Make state-to-state transition matrix including start state 0."""
     previous_states = states_chunk[:, :-1].ravel()
     current_states = states_chunk[:, 1:].ravel()
@@ -469,20 +517,18 @@ def make_state_transition_matrix_for_episodes(
     return matrix, counts
 
 
-def plot_state_transition_matrices_by_interval(
-    states,
-    consolidation_interval,
-    experiment_name="Experiment",
-    normalize="row",
-    vmax=1,
-    save_path=None,
-    show=True,
+def plot_transitions(
+    states, consolidation_interval, experiment_name="Experiment",
+    normalize="row", vmax=1, save_path=None, show=True,
 ):
+    
+    states = np.array(states)
+    
     """Plot state-transition heatmaps for each consolidation interval."""
     n_episodes = states.shape[0]
     n_states = int(states.max()) + 1
 
-    interval_starts = np.arange(0, n_episodes, consolidation_interval)
+    interval_starts = np.arange(0, n_episodes, consolidation_interval//2)
     n_intervals = len(interval_starts)
 
     n_cols = int(np.ceil(np.sqrt(n_intervals)))
@@ -499,7 +545,7 @@ def plot_state_transition_matrices_by_interval(
     for plot_idx, start in enumerate(interval_starts):
         stop = min(start + consolidation_interval, n_episodes)
 
-        matrix, counts = make_state_transition_matrix_for_episodes(
+        matrix, counts = make_transition_matrix(
             states[start:stop], n_states=n_states, normalize=normalize,
         )
         matrices.append(matrix)
@@ -544,4 +590,82 @@ def plot_state_transition_matrices_by_interval(
         "axes": axes,
         "matrices": np.asarray(matrices),
         "counts": np.asarray(counts_by_interval),
+    }
+
+def plot_state_proportions(
+    states, consolidation_interval, experiment_name="Experiment",
+    vmax=1, save_path=None, show=True,
+):
+    states = np.array(states)
+
+    """Plot the proportion of each non-zero state's occurrence for each
+    consolidation interval as a heatmap, using the same windowing as
+    plot_transitions."""
+    n_episodes = states.shape[0]
+    n_states = int(states.max()) + 1
+
+    interval_starts = np.arange(0, n_episodes, consolidation_interval // 2)
+    n_intervals = len(interval_starts)
+
+    n_cols = int(np.ceil(np.sqrt(n_intervals)))
+    n_rows = int(np.ceil(n_intervals / n_cols))
+
+    fig, axes = plt.subplots(
+        n_rows, n_cols, figsize=(3.0 * n_cols, 3.0 * n_rows), squeeze=False,
+    )
+    fig.suptitle(experiment_name, fontsize=14, fontweight="bold", y=0.98)
+
+    nonzero_states = np.arange(1, n_states)
+    proportions_by_interval = []
+
+    for plot_idx, start in enumerate(interval_starts):
+        stop = min(start + consolidation_interval, n_episodes)
+
+        window = states[start:stop]
+        window_nonzero = window[window != 0]
+
+        if window_nonzero.size > 0:
+            counts = np.array([(window_nonzero == s).sum() for s in nonzero_states])
+            proportions = counts / window_nonzero.size
+        else:
+            proportions = np.full(nonzero_states.shape, np.nan)
+
+        proportions_by_interval.append(proportions)
+
+        ax = axes.ravel()[plot_idx]
+        ax.imshow(
+            proportions[None, :], cmap="gray_r", vmin=0, vmax=vmax, aspect="equal",
+        )
+
+        ax.set_title(f"Episodes {start + 1}-{stop}")
+        ax.set_xlabel("State")
+        ax.set_xticks(np.arange(n_states - 1))
+        ax.set_xticklabels(nonzero_states)
+        ax.set_yticks([])
+
+        for col, value in enumerate(proportions):
+            if np.isnan(value):
+                continue
+            ax.text(col, 0, f"{value:.2f}", ha="center", va="center", fontsize=8)
+
+    for ax in axes.ravel()[n_intervals:]:
+        ax.axis("off")
+
+    fig.subplots_adjust(
+        left=0.06, right=0.95, bottom=0.06, top=0.88, wspace=0.35, hspace=0.45,
+    )
+
+    if save_path is not None:
+        Path(save_path).parent.mkdir(parents=True, exist_ok=True)
+        fig.savefig(save_path, dpi=200, bbox_inches="tight")
+
+    if show:
+        plt.show()
+    else:
+        plt.close(fig)
+
+    return {
+        "fig": fig,
+        "axes": axes,
+        "proportions": np.asarray(proportions_by_interval),
     }

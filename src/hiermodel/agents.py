@@ -9,6 +9,10 @@ from hiermodel.learning import Actor, Critic
 from hiermodel.utils import rmse
 
 
+# ============================================================
+# Shared base: acoustic + syntax setup, targets, sing/consolidate
+# ============================================================
+
 class BaseAgent(ABC):
     """Shared acoustic and syntax-sequencing setup for all agent variants."""
 
@@ -26,6 +30,7 @@ class BaseAgent(ABC):
         lr_actor_syntax,
         lr_critic_syntax,
         sequence_bias,
+        sequence_bias_scale,
         init_fn,
         motor_noise,
         tanh_rpe,
@@ -45,6 +50,7 @@ class BaseAgent(ABC):
         self.sequence_generator = SequenceGenerator(
             n_syllables,
             sequence_bias,
+            sequence_bias_scale,
             init_fn,
             rng=self.rng,
             **init_kwargs,
@@ -76,12 +82,12 @@ class BaseAgent(ABC):
         # so they act as dead weight and never influence behavior.
         self.actor_syntax = Actor(
             self.n_states,
-            self.n_states-1,
+            self.n_states - 1,
             epsilon_syntax,
             lr_actor_syntax,
             rng=self.rng,
         )
-           
+
         self.critic_syntax = Critic(
             self.n_states,
             lr_critic_syntax,
@@ -89,6 +95,8 @@ class BaseAgent(ABC):
         )
 
         self.encode_targets(target_sequence, new=True)
+
+    # -------------------- target encoding --------------------
 
     def encode_targets(self, target_sequence, new):
         """Dispatch target encoding based on reward_type."""
@@ -134,10 +142,11 @@ class BaseAgent(ABC):
             self.state_target_idx[state] = idx
 
     def encode_all2all(self, target_sequence):
-        """Build dyads"""
+        """Build dyads: each consecutive pair of target vectors."""
         self.target_sequence = np.asarray(target_sequence)
-
         self.dyads = [self.target_sequence[i:i + 2] for i in range(len(self.target_sequence) - 1)]
+
+    # -------------------- reward (subclass-specific) --------------------
 
     @abstractmethod
     def reward_acoustic(self, syllable, state, position):
@@ -147,19 +156,25 @@ class BaseAgent(ABC):
     def reward_syntax(self, song):
         """Return the syntax reward given the song generated so far."""
 
+    # -------------------- consolidation --------------------
+
     def consolidate(self):
-        """Move learned policies into the base song system. and make transistiosn more deterministic"""
-        
+        """Move learned policies into the base song system, and make
+        transitions more deterministic by favoring each row's strongest
+        transition.
+        """
+        self.motor_output.base_output *= 0.5
         self.motor_output.base_output += self.actor_acoustic.policy
-        
+        self.sequence_generator.transition_logits[:, 1:] *= 0.5
         self.sequence_generator.transition_logits[:, 1:] += self.actor_syntax.policy
-        
+
         self.sequence_generator.bias_strongest_transitions(self.prevent_self_transition)
         self.sequence_generator.transition_logits = np.clip(self.sequence_generator.transition_logits, -5, 5)
-        
+
+    # -------------------- singing one episode --------------------
+
     def sing(self, consolidate, update_acoustic=True, update_syntax=True):
         """Generate one song and optionally update the model."""
-
         song = []
         states = [0]
         acoustic_rpes = []
@@ -188,26 +203,29 @@ class BaseAgent(ABC):
             if update_syntax:
                 self.actor_syntax.update(previous_state, syntax_action, syntax_rpe)
                 self.critic_syntax.update(previous_state, syntax_rpe)
-                
+
             if update_acoustic:
                 self.actor_acoustic.update(state, acoustic_action, acoustic_rpe)
                 self.critic_acoustic.update(state, acoustic_rpe)
 
-        
             acoustic_rpes.append(acoustic_rpe)
             syntax_rpes.append(syntax_rpe)
 
         if consolidate:
             self.consolidate()
-            
+
         return (
             np.asarray(song),
             np.asarray(states),
             np.asarray(syntax_rpes),
             np.asarray(acoustic_rpes),
         )
-  
-        
+
+
+# ============================================================
+# FlatAgent: acoustic learning only, syntax loop stays inert
+# ============================================================
+
 class FlatAgent(BaseAgent):
     """Acoustic-only agent: syntax components exist but are inert."""
 
@@ -222,6 +240,7 @@ class FlatAgent(BaseAgent):
         lr_actor_acoustic,
         lr_critic_acoustic,
         sequence_bias,
+        sequence_bias_scale,
         init_fn,
         motor_noise,
         tanh_rpe,
@@ -244,29 +263,37 @@ class FlatAgent(BaseAgent):
             lr_actor_syntax=lr_actor_syntax,
             lr_critic_syntax=lr_critic_syntax,
             sequence_bias=sequence_bias,
+            sequence_bias_scale=sequence_bias_scale,
             init_fn=init_fn,
             motor_noise=motor_noise,
             tanh_rpe=tanh_rpe,
             rng=rng,
             **init_kwargs,
         )
-        
-        ### Forces syntax loop to be fully inert
+
+        # Forces syntax loop to be fully inert.
         self.actor_syntax.policy = np.zeros_like(self.actor_syntax.policy)
         self.critic_syntax.value = np.zeros_like(self.critic_syntax.value)
-    
+
     def reward_acoustic(self, syllable, state, position):
         """Return the acoustic reward for this syllable/state."""
         return -rmse(syllable, self.target_sequence[position])
 
     def reward_syntax(self, song):
         return np.nan
-    
+
     def sing(self, consolidate, update_acoustic=True, update_syntax=False):
         """Generate one song; the syntax loop never updates, by design."""
-        return super().sing(consolidate=consolidate, 
-                            update_acoustic=update_acoustic, 
-                            update_syntax=False)
+        return super().sing(
+            consolidate=consolidate,
+            update_acoustic=update_acoustic,
+            update_syntax=False,
+        )
+
+
+# ============================================================
+# HierarchicalAgent: learned, adaptive syntax policy
+# ============================================================
 
 class HierarchicalAgent(BaseAgent):
     """Agent with a learned, adaptive syntax policy on top of acoustic learning."""
@@ -285,6 +312,7 @@ class HierarchicalAgent(BaseAgent):
         lr_actor_syntax,
         lr_critic_syntax,
         sequence_bias,
+        sequence_bias_scale,
         init_fn,
         motor_noise,
         tanh_rpe,
@@ -304,6 +332,7 @@ class HierarchicalAgent(BaseAgent):
             lr_actor_syntax=lr_actor_syntax,
             lr_critic_syntax=lr_critic_syntax,
             sequence_bias=sequence_bias,
+            sequence_bias_scale=sequence_bias_scale,
             init_fn=init_fn,
             motor_noise=motor_noise,
             tanh_rpe=tanh_rpe,
@@ -322,7 +351,7 @@ class HierarchicalAgent(BaseAgent):
         """Return the syntax reward given the song generated so far."""
         if self.reward_type == "keyed":
             n = len(song)
-            decay = 0.9
+            decay = 0.8
             errors = np.sqrt(np.mean((song - self.target_sequence[:n]) ** 2, axis=1))
             weights = decay ** np.arange(n - 1, -1, -1)
             return -np.sum(weights * errors)
@@ -333,5 +362,3 @@ class HierarchicalAgent(BaseAgent):
 
             output_pair = np.stack(song[-2:])
             return -min(rmse(output_pair, dyad) for dyad in self.dyads)
-          
-        

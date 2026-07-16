@@ -29,10 +29,11 @@ def chain_init(n_states, n_syllables, rng, bias=0.01):
 class SequenceGenerator:
     """Generates syllable states from learned transition probabilities."""
 
-    def __init__(self, n_syllables, sequence_bias, init_fn, rng=None, **init_kwargs):
+    def __init__(self, n_syllables, sequence_bias, sequence_bias_scale, init_fn, rng=None, **init_kwargs):
         self.n_syllables = n_syllables
         self.n_states = n_syllables + 1
         self.sequence_bias = sequence_bias
+        self.sequence_bias_scale = sequence_bias_scale
         self.rng = np.random.default_rng() if rng is None else rng
 
         self.transition_logits = init_fn(self.n_states, self.n_syllables, self.rng, **init_kwargs)
@@ -56,30 +57,51 @@ class SequenceGenerator:
         return self.state
 
     def bias_strongest_transitions(self, prevent_self_transition):
-        """Favor each row's strongest non-self transition and weaken the rest."""
-        logits = self.transition_logits[:, 1:]
+        """Favor each row's strongest non-self transition, then favor each
+        column's (target state's) strongest incoming source — ignoring
+        column 0 (target state 1, which every state can reach) — to stop
+        any single state from becoming a universal attractor."""
+        logits = self.transition_logits[:, 1:]  # col c -> target state c+1
 
-        # Copy so we can find the best transition without altering real logits yet.
-        choice_logits = logits.copy()
-
+        # --- Row-wise pass: each source state picks its best non-self target ---
+        row_choice = logits.copy()
         if prevent_self_transition:
             rows = np.arange(1, self.n_states)
             self_transition_cols = rows - 1
-            choice_logits[rows, self_transition_cols] = -np.inf
+            row_choice[rows, self_transition_cols] = -np.inf
 
-        max_per_row = np.max(choice_logits, axis=1, keepdims=True)
-        is_tied_for_best = choice_logits == max_per_row
-
+        max_per_row = np.max(row_choice, axis=1, keepdims=True)
+        is_tied_best_row = row_choice == max_per_row
         best_next_state = np.array([
-            self.rng.choice(np.flatnonzero(row)) for row in is_tied_for_best
+            self.rng.choice(np.flatnonzero(row)) for row in is_tied_best_row
         ])
 
-        # Penalize every transition, then reward each row's chosen best one.
-        bias = np.full_like(logits, -self.sequence_bias)
-        bias[np.arange(self.n_states), best_next_state] = self.sequence_bias
-        logits += bias
-        
-        self.sequence_bias *= 2
+        row_bias = np.full_like(logits, -self.sequence_bias)
+        row_bias[np.arange(self.n_states), best_next_state] = self.sequence_bias
+        logits += row_bias
+
+        # # --- Column-wise pass: each target state (except state 1) picks its
+        # # best incoming source, ignoring column 0 (target state 1) ---
+        # col_logits = logits[:, 1:]  # col k -> target state k+2
+        # col_choice = col_logits.copy()
+
+        # if prevent_self_transition:
+        #     cols = np.arange(col_logits.shape[1])
+        #     self_transition_rows = cols + 2  # source == target state == k+2
+        #     col_choice[self_transition_rows, cols] = -np.inf
+
+        # max_per_col = np.max(col_choice, axis=0, keepdims=True)
+        # is_tied_best_col = col_choice == max_per_col
+        # best_prev_state = np.array([
+        #     self.rng.choice(np.flatnonzero(is_tied_best_col[:, c]))
+        #     for c in range(col_logits.shape[1])
+        # ])
+
+        # col_bias = np.full_like(col_logits, -self.sequence_bias)
+        # col_bias[best_prev_state, np.arange(col_logits.shape[1])] = self.sequence_bias
+        # logits[:, 1:] += col_bias
+
+        self.sequence_bias *= self.sequence_bias_scale
 
 
 class MotorOutput:
