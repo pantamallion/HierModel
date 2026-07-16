@@ -127,18 +127,8 @@ Each experiment run creates `results/<timestamp>_<experiment>/` containing:
 
 ## Development notes / gotchas
 
-- **`epsilon_acoustic`/`epsilon_syntax` are noise standard deviations**, not probabilities — a value like `5` will swamp the policy signal with noise rather than "explore 5x more often."
+- **`epsilon_acoustic`/`epsilon_syntax` are noise standard deviations**
 - **Consolidation (`consolidate()`) uses a decayed running accumulation** (`transition_logits *= 0.5; += policy`, similarly for acoustic base output) rather than a hard overwrite, so a single early, noisy preference can't permanently saturate the system — but sustained, consistent preferences still compound and entrench over multiple consolidation events.
 - **`bias_strongest_transitions`'s row-only ratchet doesn't scale flat across `n_syllables`**: the same fixed `sequence_bias` penalty gets spread across more "losing" alternatives as `n_syllables` grows, so winner-take-all dynamics get sharper with more syllables even with identical bias parameters. Consider scaling `sequence_bias` down (e.g. by `n_states - 2`) when changing `n_syllables`.
 - **Target spacing (`target_std`) strongly affects stability**: targets too close to each other (and to the shared initial output) reduce the acoustic differentiation between syllables, making the syntax layer's judgments more sensitive to transient noise rather than real quality differences — this is often the difference between a stable multi-state run and one where a state permanently drops out.
-- **Column 0 of `transition_logits` is the null/start state** and is excluded from `SequenceGenerator`'s bias logic entirely — no real state can be transitioned into it, so this isn't a gap in protection for a real syllable.
-
-## Practicing dev tooling on this repo
-
-Since this codebase already exists as plain files, a natural place to practice standard dev-tool workflows is right here, incrementally, rather than as a separate side project:
-
-- **Version control**: if this isn't already a git repo, run `git init`, commit the current state, and start using feature branches for each experiment/parameter-tuning change (e.g. `git checkout -b fix/sequence-bias-scaling`) instead of editing in place. This also gives you a clean way to `git diff` between param/behavior changes when debugging effects like the ones explored in this project's development.
-- **Packaging**: add a minimal `pyproject.toml` so `pip install -e .` works and `hiermodel` is importable from anywhere, instead of relying on being in the right working directory.
-- **Testing**: `learning.py` and `utils.py` are the easiest starting points for unit tests (e.g. `softmax` sums to 1, `Actor.update` moves the policy in the expected direction for a known RPE sign) — a good place to practice `pytest` before tackling harder-to-test stochastic training loops.
-- **Linting/formatting**: `ruff` or `black` + `flake8` are low-effort to add via a `pre-commit` config, and would catch things like the unused `min_transitions`/`normalize="all"` branches in `plotting.py` before they cause confusion later.
-- **Notebooks vs. scripts**: since experiments are currently run via constructing a `params` dict and calling `run_natural_learning`/`run_lesion_experiment` directly, a `scripts/` or `experiments/` folder with one file per named experiment configuration (rather than re-pasting params in a notebook each time) would make old runs easier to reproduce and diff.
+- **Column 0 of `transition_logits` is the null/start state** and is excluded from `SequenceGenerator`'s bias logic entirely — no real state can be transitioned into it.
