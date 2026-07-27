@@ -163,9 +163,9 @@ class BaseAgent(ABC):
         transitions more deterministic by favoring each row's strongest
         transition.
         """
-        self.motor_output.base_output *= 0.5
+        self.motor_output.base_output *= 1
         self.motor_output.base_output += self.actor_acoustic.policy
-        self.sequence_generator.transition_logits[:, 1:] *= 0.5
+        self.sequence_generator.transition_logits[:, 1:] *= 1
         self.sequence_generator.transition_logits[:, 1:] += self.actor_syntax.policy
 
         self.sequence_generator.bias_strongest_transitions(self.prevent_self_transition)

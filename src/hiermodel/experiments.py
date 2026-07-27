@@ -198,15 +198,22 @@ def run_lesion_experiment(params, lesion_target, n_runs, include_transitions=Fal
             
             if include_transitions:
                 plot_transitions(results["states"], 
-                                 params["consolidation_interval"], 
+                                 params["consolidation_interval"]//3, 
                                  experiment_name=f"{model_params['experiment_name']}, animal {run_idx}",
                                  save_path=str(out_dir / f"{name.lower()}_run{run_idx}_transitions.png"),
+                                 show=False)
+                
+                plot_state_proportions(results["states"], 
+                                 params["consolidation_interval"]//3, 
+                                 experiment_name=f"{model_params['experiment_name']}, animal {run_idx}",
+                                 save_path=str(out_dir / f"{name.lower()}_run{run_idx}_proportions.png"),
                                  show=False)
 
             for alignment in ("time", "state"):
                 stats, match_pvals, collisions = analyze_run(
-                    results, target, alignment, params["mean_subtract"], params["consolidation_interval"],
-                )
+                    results, target, alignment, params["mean_subtract"], params["consolidation_interval"], 
+                    exclude_first_n_episodes=params["exclude_first_n_episodes"],
+                    exclude_last_n_episodes=params["exclude_last_n_episodes"])
                 if collisions:
                     print(f"[{name}] run {run_idx} ({alignment}) collisions:", collisions)
                 stats_by_name_alignment[name][alignment].append((run_idx, stats))
@@ -220,6 +227,8 @@ def run_lesion_experiment(params, lesion_target, n_runs, include_transitions=Fal
                 match_pvals_by_name_alignment[name][alignment],
                 experiment_name=model_params["experiment_name"],
                 alignment=alignment,
+                exclude_first_n_episodes=params["exclude_first_n_episodes"],
+                exclude_last_n_episodes=params["exclude_last_n_episodes"],
                 mean_subtracted=params["mean_subtract"],
                 save_path=str(out_dir / f"{name.lower()}_rpe_effects_pooled_{alignment}.png"),
                 show=False,
