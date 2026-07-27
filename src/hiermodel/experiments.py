@@ -3,16 +3,19 @@ for both HierarchicalAgent and FlatAgent under a given set of params.
 """
 
 from hiermodel.experiment_utils import (
-    init_models,
-    run_model,
-    concat_results,
-    analyze_plot,
     analyze_run,
+    concat_results,
+    init_models,
     make_output_dir,
+    run_model,
     save_params,
 )
-from hiermodel.plotting import plot_trajectory, plot_pooled_rpe, plot_transitions, plot_state_proportions
-
+from hiermodel.plotting import (
+    plot_pooled_rpe,
+    plot_state_proportions,
+    plot_trajectory,
+    plot_transitions,
+)
 
 # ============================================================
 # Natural learning: no perturbation

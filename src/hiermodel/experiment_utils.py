@@ -9,10 +9,9 @@ from pathlib import Path
 
 import numpy as np
 
-from hiermodel.agents import HierarchicalAgent, FlatAgent
-from hiermodel.plotting import plot_trajectory, plot_rpe, plot_transitions, rpe_stats
+from hiermodel.agents import FlatAgent, HierarchicalAgent
+from hiermodel.plotting import plot_rpe, plot_trajectory, plot_transitions, rpe_stats
 from hiermodel.rpeanalysis import analyze
-
 
 # ============================================================
 # Target / initial sequence generation
@@ -187,7 +186,7 @@ def make_output_dir(base_name):
     """Create a timestamped output folder so repeat runs never overwrite
     each other. Returns the created Path.
     """
-    timestamp = datetime.now().strftime("%Y%m%d%H%M")
+    timestamp = datetime.now().astimezone().strftime("%Y%m%d%H%M")
     out_dir = Path("results") / f"{timestamp}_{base_name}"
     out_dir.mkdir(parents=True, exist_ok=True)
     return out_dir

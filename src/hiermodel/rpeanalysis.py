@@ -32,7 +32,6 @@ from scipy.stats import ks_2samp
 
 from hiermodel.utils import rmse
 
-
 # ============================================================
 # Step 1: assign each state to a target (acoustic + sequence)
 # ============================================================
@@ -381,7 +380,7 @@ def match_by_quality(
     """
     rng = np.random.default_rng(seed)
     use_states = states[:, 1:]
-    n_episodes, n_syllables = use_states.shape
+    n_episodes, _ = use_states.shape
 
     valid = ~undetermined & np.isfinite(relative_quality)
     is_correct_valid = valid & is_correct

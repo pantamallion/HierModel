@@ -4,8 +4,8 @@ matrices over training.
 
 from pathlib import Path
 
-import numpy as np
 import matplotlib.pyplot as plt
+import numpy as np
 from matplotlib.lines import Line2D
 from scipy.stats import ttest_rel
 
@@ -48,7 +48,6 @@ def plot_trajectory(
     """
     n_episodes = len(songs)
     n_positions = max(len(song) for song in songs)
-    episodes = np.arange(n_episodes)
 
     fig, axes = plt.subplots(1, n_positions, figsize=(4 * n_positions, 5.5), sharey=True)
     axes = np.atleast_1d(axes)

@@ -1,8 +1,8 @@
 """Basic output pathway: syllable sequencing and acoustic motor output."""
 
 import numpy as np
-from hiermodel.utils import softmax
 
+from hiermodel.utils import softmax
 
 # ==== Transition matrix initializers ====
 

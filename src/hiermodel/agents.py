@@ -4,10 +4,9 @@ from abc import ABC, abstractmethod
 
 import numpy as np
 
-from hiermodel.motorpathway import SequenceGenerator, MotorOutput
 from hiermodel.learning import Actor, Critic
+from hiermodel.motorpathway import MotorOutput, SequenceGenerator
 from hiermodel.utils import rmse
-
 
 # ============================================================
 # Shared base: acoustic + syntax setup, targets, sing/consolidate
