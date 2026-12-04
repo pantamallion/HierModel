@@ -603,7 +603,7 @@ def plot_state_proportions(
     n_episodes = states.shape[0]
     n_states = int(states.max()) + 1
 
-    interval_starts = np.arange(0, n_episodes, consolidation_interval // 2)
+    interval_starts = np.arange(0, n_episodes, consolidation_interval * 2)
     n_intervals = len(interval_starts)
 
     n_cols = int(np.ceil(np.sqrt(n_intervals)))

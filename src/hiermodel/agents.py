@@ -162,6 +162,8 @@ class BaseAgent(ABC):
         transitions more deterministic by favoring each row's strongest
         transition.
         """
+        # print('----')
+        # print(self.motor_output.base_output + self.actor_acoustic.policy)
         self.motor_output.base_output *= 1
         self.motor_output.base_output += self.actor_acoustic.policy
         self.sequence_generator.transition_logits[:, 1:] *= 1
@@ -169,6 +171,11 @@ class BaseAgent(ABC):
 
         self.sequence_generator.bias_strongest_transitions(self.prevent_self_transition)
         self.sequence_generator.transition_logits = np.clip(self.sequence_generator.transition_logits, -5, 5)
+        
+        # self.actor_acoustic.policy = np.zeros_like(self.actor_acoustic.policy)
+        # self.actor_syntax.policy = np.zeros_like(self.actor_syntax.policy)
+        
+        # print(self.motor_output.base_output + self.actor_acoustic.policy)
 
     # -------------------- singing one episode --------------------
 

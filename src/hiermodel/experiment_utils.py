@@ -44,7 +44,7 @@ def make_new_target(target, target_std, rng_seed=None):
     rng = np.random.default_rng(rng_seed)
     i, j = rng.choice(len(new_target), size=2, replace=False)
 
-    new_target[i] = new_target[i] + np.ones_like(new_target[j]) * target_std / 2
+    new_target[i] = new_target[i] + np.ones_like(new_target[j]) * target_std 
     new_target[i], new_target[j] = new_target[j], new_target[i]
 
     return new_target
@@ -152,10 +152,14 @@ def run_model(model, n_episodes, consolidation_interval, checkpoint_episodes=Non
     checkpoints = {}
 
     checkpoint_set = set(checkpoint_episodes) if checkpoint_episodes else set()
+    
+    start_syntaxLearning = consolidation_interval * 1 ### REMOVE
 
     for episode in range(n_episodes):
         consolidate = (episode + 1) % consolidation_interval == 0
-        song, states, syntax_rpes, acoustic_rpes = model.sing(consolidate=consolidate)
+        
+        bSyntax = episode>start_syntaxLearning ### REMOVE
+        song, states, syntax_rpes, acoustic_rpes = model.sing(consolidate=consolidate, update_syntax=bSyntax)
 
         songs_all.append(song)
         states_all.append(states)
@@ -186,7 +190,7 @@ def make_output_dir(base_name):
     """Create a timestamped output folder so repeat runs never overwrite
     each other. Returns the created Path.
     """
-    timestamp = datetime.now().astimezone().strftime("%Y%m%d%H%M")
+    timestamp = datetime.now().astimezone().strftime("%y%m%d%H%M")
     out_dir = Path("results") / f"{timestamp}_{base_name}"
     out_dir.mkdir(parents=True, exist_ok=True)
     return out_dir
