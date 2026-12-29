@@ -1,0 +1,26 @@
+{
+  "min_state_share": 0.05,
+  "n_syllables": [
+    1,
+    3,
+    7
+  ],
+  "n_dimensions": [
+    4,
+    32,
+    64
+  ],
+  "n_animals": 100,
+  "max_intervals": 50,
+  "threshold": 0.2,
+  "persist": 3,
+  "stop_persist": 15,
+  "window": 1000,
+  "consolidation_interval": 2500,
+  "overrides": {
+    "syntax_delay_episodes": 7500,
+    "epsilon_syntax": 1.0,
+    "epsilon_syntax_end": 0.3,
+    "ratchet_c": 2.0
+  }
+}

@@ -339,7 +339,7 @@ def _match_quantile(quality_a, quality_b, n_bins, rng):
 
 def match_by_quality(
     states, is_correct, undetermined, relative_quality, consolidation_interval,
-    n_bins=10, seed=0,
+    n_bins=10, seed=0, episode_offset=0,
 ):
     """For each nonzero state, subsample correct and incorrect renditions
     so their relative_quality distributions are matched -- and so that,
@@ -388,7 +388,9 @@ def match_by_quality(
 
     # Which consolidation interval each rendition's episode falls into,
     # broadcast to the same shape as everything else.
-    episode_idx = np.arange(n_episodes)[:, None]
+    # episode_offset = number of episodes trimmed from the front before
+    # analysis, so intervals line up with the real consolidation boundaries.
+    episode_idx = np.arange(n_episodes)[:, None] + episode_offset
     interval_id = np.broadcast_to(episode_idx // consolidation_interval, use_states.shape)
 
     shape = use_states.shape
@@ -471,7 +473,7 @@ def match_by_quality(
 def analyze(
     songs, states, target, acoustic_rpes, syntax_rpes,
     alignment, mean_subtract_bulk, consolidation_interval,
-    window=10, n_recent=100, n_bins=10, seed=0,
+    window=10, n_recent=100, n_bins=10, seed=0, episode_offset=0,
 ):
     """Full pipeline: songs, bulk RPE, relative quality, sequence
     correctness, and a quality-matched correct/incorrect balancing mask,
@@ -498,7 +500,7 @@ def analyze(
 
     keep_correct, keep_incorrect, match_pvals = match_by_quality(
         states, is_correct, undetermined, relative_quality, consolidation_interval,
-        n_bins=n_bins, seed=seed,
+        n_bins=n_bins, seed=seed, episode_offset=episode_offset,
     )
 
     bulk_rpe = make_bulk_rpe(acoustic_rpes, syntax_rpes, alignment)

@@ -1,5 +1,6 @@
 """Base agent: shared acoustic and sequencing components."""
 
+import os
 from abc import ABC, abstractmethod
 
 import numpy as np
@@ -34,9 +35,28 @@ class BaseAgent(ABC):
         motor_noise,
         tanh_rpe,
         prevent_self_transition,
+        prevent_loops=False,
+        logit_clip=5.0,
+        ratchet_growth="geometric",
+        epsilon_acoustic_end=None,
+        epsilon_acoustic_step=0.0,
+        epsilon_syntax_end=None,
+        epsilon_syntax_step=0.0,
+        consolidation_gain=1.0,
+        logit_clip_step=0.0,
+        logit_clip_every=1,
+        logit_clip_max=None,
         rng=None,
         **init_kwargs,
     ):
+        self.consolidation_gain = consolidation_gain
+        # Clip schedule: logit_clip is the starting limit; after every
+        # `logit_clip_every` consolidations it is allowed to grow by
+        # `logit_clip_step`, up to `logit_clip_max` (None = no schedule).
+        self.logit_clip_step = logit_clip_step
+        self.logit_clip_every = logit_clip_every
+        self.logit_clip_max = logit_clip_max
+        self.n_consolidations = 0
         self.n_syllables = n_syllables
         self.n_dimensions = n_dimensions
         self.n_states = n_syllables + 1
@@ -45,12 +65,15 @@ class BaseAgent(ABC):
         self.reward_type = reward_type
         self.tanh_rpe = tanh_rpe
         self.prevent_self_transition = prevent_self_transition
+        self.prevent_loops = prevent_loops
+        self.logit_clip = logit_clip
 
         self.sequence_generator = SequenceGenerator(
             n_syllables,
             sequence_bias,
             sequence_bias_scale,
             init_fn,
+            ratchet_growth=ratchet_growth,
             rng=self.rng,
             **init_kwargs,
         )
@@ -69,6 +92,8 @@ class BaseAgent(ABC):
             epsilon_acoustic,
             lr_actor_acoustic,
             rng=self.rng,
+            epsilon_end=epsilon_acoustic_end,
+            epsilon_step=epsilon_acoustic_step,
         )
 
         self.critic_acoustic = Critic(
@@ -85,6 +110,8 @@ class BaseAgent(ABC):
             epsilon_syntax,
             lr_actor_syntax,
             rng=self.rng,
+            epsilon_end=epsilon_syntax_end,
+            epsilon_step=epsilon_syntax_step,
         )
 
         self.critic_syntax = Critic(
@@ -124,6 +151,11 @@ class BaseAgent(ABC):
                 np.mean((self.target_sequence[:, None, :] - target_sequence[None, :, :]) ** 2, axis=2)
             )
             remap = np.argmin(pairwise_rmse, axis=1)  # old target index -> closest new target index
+            if len(set(remap.tolist())) != len(remap):
+                raise ValueError(
+                    "the new targets are too different from the old ones to match "
+                    "each old target to a distinct new target"
+                )
             self.target_idx = remap[self.target_idx]
 
         self.target_sequence = target_sequence
@@ -139,6 +171,28 @@ class BaseAgent(ABC):
         self.state_target_idx = np.full(self.n_states, -1, dtype=int)
         for state, idx in self.state_target_keys.items():
             self.state_target_idx[state] = idx
+
+    def change_targets(self, new_target_sequence):
+        """Switch to a new target sequence mid-training (e.g. a second tutor).
+
+        Hierarchical agent: every state keeps its syllable target but now
+        points at the closest vector in the new sequence (so a syllable whose
+        target changed slightly follows it), and the sequence reward uses the
+        new order. Flat agent: its only target, the positional one, is simply
+        replaced.
+        """
+        self.encode_targets(new_target_sequence, new=False)
+
+    def reset_logit_clip(self, value, hold=0):
+        """Set the transition-logit clip to `value` and apply it right now
+        (saturated logits are pulled back to +/- value). The clip stays there
+        for `hold` consolidations, then the schedule carries on (grows by its
+        step every `logit_clip_every` consolidations, up to its max)."""
+        self.logit_clip = value
+        self._clip_anchor = self.n_consolidations + hold
+        self.sequence_generator.transition_logits = np.clip(
+            self.sequence_generator.transition_logits, -value, value,
+        )
 
     def encode_all2all(self, target_sequence):
         """Build dyads: each consecutive pair of target vectors."""
@@ -161,21 +215,39 @@ class BaseAgent(ABC):
         """Move learned policies into the base song system, and make
         transitions more deterministic by favoring each row's strongest
         transition.
-        """
-        # print('----')
-        # print(self.motor_output.base_output + self.actor_acoustic.policy)
-        self.motor_output.base_output *= 1
-        self.motor_output.base_output += self.actor_acoustic.policy
-        self.sequence_generator.transition_logits[:, 1:] *= 1
-        self.sequence_generator.transition_logits[:, 1:] += self.actor_syntax.policy
 
-        self.sequence_generator.bias_strongest_transitions(self.prevent_self_transition)
-        self.sequence_generator.transition_logits = np.clip(self.sequence_generator.transition_logits, -5, 5)
+        Intentional design (mimics overnight performance changes): the
+        policies are added onto the base output / transition logits and are
+        NOT reset or decayed afterwards, so the base accumulates policy
+        snapshots and the policy keeps contributing on top of it. Each
+        consolidation adds `consolidation_gain` times the policy (1.0 = the
+        full policy).
+
+        The actors' exploration noise is also stepped down here, if a noise
+        schedule (epsilon_*_end / epsilon_*_step) is set.
+        """
+        gain = self.consolidation_gain
+        self.motor_output.base_output += gain * self.actor_acoustic.policy
+        self.sequence_generator.transition_logits[:, 1:] += gain * self.actor_syntax.policy
+
+        self.sequence_generator.bias_strongest_transitions(
+            self.prevent_self_transition, self.prevent_loops,
+        )
+        self.sequence_generator.transition_logits = np.clip(
+            self.sequence_generator.transition_logits, -self.logit_clip, self.logit_clip,
+        )
         
-        # self.actor_acoustic.policy = np.zeros_like(self.actor_acoustic.policy)
-        # self.actor_syntax.policy = np.zeros_like(self.actor_syntax.policy)
-        
-        # print(self.motor_output.base_output + self.actor_acoustic.policy)
+        self.actor_acoustic.decay_epsilon()
+        self.actor_syntax.decay_epsilon()
+
+        # Raise the clip on schedule (takes effect from the next consolidation).
+        self.n_consolidations += 1
+        if (
+            self.logit_clip_max is not None
+            and self.n_consolidations > getattr(self, "_clip_anchor", 0)
+            and (self.n_consolidations - getattr(self, "_clip_anchor", 0)) % self.logit_clip_every == 0
+        ):
+            self.logit_clip = min(self.logit_clip + self.logit_clip_step, self.logit_clip_max)
 
     # -------------------- singing one episode --------------------
 
@@ -233,7 +305,14 @@ class BaseAgent(ABC):
 # ============================================================
 
 class FlatAgent(BaseAgent):
-    """Acoustic-only agent: syntax components exist but are inert."""
+    """Acoustic-only agent with a fixed positional target sequence.
+
+    No state is attached to a target. Whatever syllable is produced at song
+    position i is compared with target i, regardless of which state produced it
+    (position 1 -> target 1, position 2 -> target 2, ...). The transitions start
+    as the generator's weak random chain, and the ratchet locks in whichever
+    order happens to win. The syntax components exist but are inert.
+    """
 
     def __init__(
         self,
@@ -277,13 +356,20 @@ class FlatAgent(BaseAgent):
             **init_kwargs,
         )
 
-        # Forces syntax loop to be fully inert.
-        self.actor_syntax.policy = np.zeros_like(self.actor_syntax.policy)
+        # Forces syntax loop to be fully inert: its output is exactly zero
+        # (so none of its exploration noise reaches the transitions) and it
+        # never updates, whatever rates/noise it was constructed with.
+        self.actor_syntax.lesion()
         self.critic_syntax.value = np.zeros_like(self.critic_syntax.value)
 
     def reward_acoustic(self, syllable, state, position):
-        """Return the acoustic reward for this syllable/state."""
+        """Return the acoustic reward: the syllable sung at this position is
+        compared with the target at the same position, whatever the state."""
         return -rmse(syllable, self.target_sequence[position])
+
+    def change_targets(self, new_target_sequence):
+        """Target switch: the new targets replace the old ones by position."""
+        self.target_sequence = np.asarray(new_target_sequence)
 
     def reward_syntax(self, song):
         return np.nan
@@ -295,6 +381,78 @@ class FlatAgent(BaseAgent):
             update_acoustic=update_acoustic,
             update_syntax=False,
         )
+
+
+# ============================================================
+# HybridAgent: Flat's acoustic-only learning, but with a target per state
+# and the correct chain seeded from the start
+# ============================================================
+
+class HybridAgent(FlatAgent):
+    """Acoustic-only agent whose states are each keyed to a target (like the
+    hierarchical agent's), with the correct feedforward chain seeded into the
+    sequence generator from the start. There is no sequence error to learn: the
+    ratchet can only lock that chain in (apart from a rare wrongly seeded one)."""
+
+    def __init__(
+        self,
+        *args,
+        chain_bias=0.01,
+        chain_error_rate=float(os.environ.get("CHAIN_ERROR_RATE", 0.01)),  # env override for sweeps
+        **kwargs,
+    ):
+        super().__init__(*args, **kwargs)
+
+        # The correct feedforward chain is built in from the start: start state ->
+        # the state keyed to target 1 -> the state keyed to target 2 -> ... The
+        # bias is as weak as chain_init's, so early songs still look stochastic,
+        # but it is the only positive entry, so the ratchet (which raises each
+        # row's strongest transition) can only ever lock this chain in.
+        # With probability chain_error_rate (rare) the seeded chain is instead a wrong
+        # order, so an occasional animal locks in a wrong sequence. (The ratchet picks
+        # each row's strongest transition and nothing else perturbs the logits, so a
+        # weaker bias alone could never produce a wrong order; this makes it explicit.)
+        self.chain_bias = chain_bias
+        self.chain_error_rate = chain_error_rate
+        self._initial_logit_clip = self.logit_clip
+        self.seed_chain()
+
+    def seed_chain(self):
+        """Wipe the transition logits (except the start column) and seed the
+        chain in the order of the targets the states are currently keyed to
+        (with probability chain_error_rate, a wrong order instead)."""
+        if self.reward_type == "keyed":
+            order = [0] + [int(np.flatnonzero(self.state_target_idx == target)[0])
+                           for target in range(self.n_syllables)]
+            # (With one syllable there is no wrong order to pick; the draw is still taken
+            # so the random stream is unchanged, but nothing happens.)
+            if self.rng.random() < self.chain_error_rate and self.n_syllables > 1:
+                wrong = order
+                while wrong == order:
+                    wrong = [0] + [int(s) for s in self.rng.permutation(np.arange(1, self.n_syllables + 1))]
+                order = wrong
+            logits = self.sequence_generator.transition_logits
+            logits[:, 1:] = 0.0  # drop any learned / random chain
+            logits[order[:-1], order[1:]] = self.chain_bias
+
+    def reseed_chain(self):
+        """Back to the initial condition for the sequence: clip schedule back
+        to its start, old transitions wiped, and the chain for the CURRENT
+        target order seeded (used at a tutor switch, after change_targets)."""
+        self.reset_logit_clip(self._initial_logit_clip)
+        self.seed_chain()
+
+    def change_targets(self, new_target_sequence):
+        """Target switch: re-key exactly like the hierarchical agent. Each state
+        keeps its target but now points at the closest vector in the new
+        sequence (not a positional replacement, which is Flat's behavior)."""
+        BaseAgent.change_targets(self, new_target_sequence)
+
+    def reward_acoustic(self, syllable, state, position):
+        """Return the acoustic reward: each state aims at the target it is keyed to."""
+        if self.reward_type == "keyed":
+            return -rmse(syllable, self.target_sequence[self.state_target_idx[state]])
+        return -rmse(syllable, self.target_sequence[position])
 
 
 # ============================================================
@@ -322,6 +480,7 @@ class HierarchicalAgent(BaseAgent):
         init_fn,
         motor_noise,
         tanh_rpe,
+        syntax_reward_decay=0.8,
         rng=None,
         **init_kwargs,
     ):
@@ -345,6 +504,7 @@ class HierarchicalAgent(BaseAgent):
             rng=rng,
             **init_kwargs,
         )
+        self.syntax_reward_decay = syntax_reward_decay
 
     def reward_acoustic(self, syllable, state, position):
         """Return the acoustic reward for this syllable/state."""
@@ -357,7 +517,7 @@ class HierarchicalAgent(BaseAgent):
         """Return the syntax reward given the song generated so far."""
         if self.reward_type == "keyed":
             n = len(song)
-            decay = 0.8
+            decay = self.syntax_reward_decay
             errors = np.sqrt(np.mean((song - self.target_sequence[:n]) ** 2, axis=1))
             weights = decay ** np.arange(n - 1, -1, -1)
             return -np.sum(weights * errors)

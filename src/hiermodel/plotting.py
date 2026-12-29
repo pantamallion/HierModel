@@ -21,6 +21,28 @@ COLORS = [
     "#000000",  # black
 ]
 
+# Lowercase Greek letters used to label syllable states in plot legends, so
+# they are not confused with the numbered song positions (Position 1, 2, 3).
+# Deliberately not in alphabetical order, so no ordering is implied.
+# Falls back to "State N" beyond the list.
+STATE_LETTERS = ["σ", "λ", "ψ", "ξ", "φ", "μ", "ω", "τ"]
+
+
+def state_name(state_index):
+    """Legend name for a 0-based syllable state index (state 1 -> "State σ")."""
+    if 0 <= state_index < len(STATE_LETTERS):
+        return f"State {STATE_LETTERS[state_index]}"
+    return f"State {state_index + 1}"
+
+
+def state_letter(state_value):
+    """Short label for a state VALUE as stored in the `states` arrays:
+    0 is the start state ("start"), 1.. are the syllable states (σ, λ, ...)."""
+    state_value = int(state_value)
+    if state_value == 0:
+        return "start"
+    return state_name(state_value - 1).replace("State ", "")
+
 
 # ============================================================
 # Trajectory plot
@@ -35,8 +57,11 @@ def plot_trajectory(
     experiment_name="Experiment",
     save_path=None,
     show=True,
+    subtitle=None,
 ):
     """Plot acoustic feature trajectories across training episodes.
+
+    `subtitle` : optional plain (not bold) line under the title.
 
     `songs` and `states` are lists, one entry per episode, so episodes
     may have different lengths (e.g. variable-length songs). Positions
@@ -49,21 +74,53 @@ def plot_trajectory(
     n_episodes = len(songs)
     n_positions = max(len(song) for song in songs)
 
+    # With a switch (2Tutor) the vertical axis is episodes from the switch
+    # (0 = switch point), starting 5,000 episodes before it.
+    has_switch = target_after is not None and target_change_episode is not None
+    y_offset = target_change_episode if has_switch else 0
+    first_episode = max(0, target_change_episode - 5000) if has_switch else 0
+
     fig, axes = plt.subplots(1, n_positions, figsize=(4 * n_positions, 5.5), sharey=True)
     axes = np.atleast_1d(axes)
 
-    fig.suptitle(experiment_name, fontsize=14, fontweight="bold")
+    if subtitle:
+        fig.subplots_adjust(top=0.84)
+        fig.suptitle(experiment_name, fontsize=14, fontweight="bold", y=0.995)
+        fig.text(0.5, 0.945, subtitle, ha="center", va="top", fontsize=10, color="dimgray")
+    else:
+        fig.suptitle(experiment_name, fontsize=14, fontweight="bold")
 
-    all_feature_values = np.concatenate([song[:, 0] for song in songs])
-    all_target_values = target[:, 0]
+    # Horizontal axis: PC1 of the target space (targets before, and after if
+    # there is a switch, so a changed syllable is represented in the space).
+    reference_targets = np.asarray(target, dtype=float)
     if target_after is not None:
-        all_target_values = np.concatenate([all_target_values, target_after[:, 0]])
+        reference_targets = np.vstack([reference_targets, np.asarray(target_after, dtype=float)])
+        # Each distinct vector once: swapped and unchanged targets are exact
+        # copies of the originals, so only the shifted syllable adds a row.
+        reference_targets = np.unique(reference_targets, axis=0)
+    pc_center = reference_targets.mean(axis=0)
+    _, _, vt = np.linalg.svd(reference_targets - pc_center, full_matrices=False)
+    pc1 = vt[0]
+
+    def project(vectors):
+        return (np.asarray(vectors, dtype=float) - pc_center) @ pc1
+
+    songs = [np.asarray(song) for song in songs]
+    songs_pc1 = [project(song) for song in songs]
+    target_pc1 = project(target)
+    target_after_pc1 = None if target_after is None else project(target_after)
+
+    all_feature_values = np.concatenate(songs_pc1)
+    all_target_values = target_pc1
+    if target_after_pc1 is not None:
+        all_target_values = np.concatenate([all_target_values, target_after_pc1])
 
     xmin = min(all_feature_values.min(), all_target_values.min())
     xmax = max(all_feature_values.max(), all_target_values.max())
 
     def draw_target_lines(ax, target_set, position, ymin, ymax):
-        """Draw target lines over a specific episode range.
+        """Draw target lines (already projected onto PC1) over a specific
+        episode range.
 
         The line at `position` is bolded only if a target actually exists
         for that position; otherwise every line is drawn gray.
@@ -71,7 +128,7 @@ def plot_trajectory(
         for target_idx in range(target_set.shape[0]):
             is_current = target_idx == position
             ax.vlines(
-                target_set[target_idx, 0],
+                target_set[target_idx],
                 ymin=ymin,
                 ymax=ymax,
                 linestyle="--",
@@ -83,36 +140,47 @@ def plot_trajectory(
     for position, ax in enumerate(axes):
         xs, ys, point_colors = [], [], []
 
-        for episode in range(n_episodes):
+        for episode in range(first_episode, n_episodes):
             song = songs[episode]
             if position >= len(song):
                 continue
 
             state = states[episode][position + 1] - 1
-            xs.append(song[position, 0])
-            ys.append(episode)
+            xs.append(songs_pc1[episode][position])
+            ys.append(episode - y_offset)
             point_colors.append(COLORS[state % len(COLORS)])
 
-        ax.scatter(xs, ys, marker=".", s=5, color=point_colors, alpha=0.5)
+        ax.scatter(xs, ys, marker=".", s=5, color=point_colors, alpha=0.1)
 
-        if target_after is None or target_change_episode is None:
-            draw_target_lines(ax, target, position, ymin=0, ymax=n_episodes - 1)
+        y_top = n_episodes - 1 - y_offset
+        if not has_switch:
+            draw_target_lines(ax, target_pc1, position, ymin=0, ymax=y_top)
         else:
-            switch_y = target_change_episode - 0.5
-            draw_target_lines(ax, target, position, ymin=0, ymax=switch_y)
-            draw_target_lines(ax, target_after, position, ymin=switch_y, ymax=n_episodes - 1)
+            switch_y = -0.5
+            draw_target_lines(ax, target_pc1, position, ymin=first_episode - y_offset, ymax=switch_y)
+            draw_target_lines(ax, target_after_pc1, position, ymin=switch_y, ymax=y_top)
             ax.axhline(switch_y, color="black", linestyle="--", linewidth=1.5)
 
         ax.set_title(f"Position {position + 1}")
-        ax.set_xlabel("Feature 1 value")
+        ax.set_xlabel("PC1 of target space")
         ax.set_xlim(xmin - 0.1, xmax + 0.1)
-        ax.set_ylim(0, n_episodes - 1)
+        ax.set_ylim(first_episode - y_offset, y_top)
         ax.margins(y=0)
 
         if position > 0:
             ax.tick_params(labelleft=False)
 
-    axes[0].set_ylabel("Episode")
+    axes[0].set_ylabel("Episodes from switch" if has_switch else "Episode")
+    # Label every 10,000 episodes (a value just past the last episode is drawn
+    # at the top edge); with a switch, also the start of the window (e.g. -5000).
+    bottom = first_episode - y_offset
+    multiples = range(0, y_top + 2, 10000)
+    ticks = [min(v, y_top) for v in multiples]
+    labels = [str(v) for v in multiples]
+    if has_switch:
+        ticks, labels = [bottom] + ticks, [str(bottom)] + labels
+    axes[0].set_yticks(ticks)
+    axes[0].set_yticklabels(labels)
 
     fig.subplots_adjust(left=0.06, right=0.85, bottom=0.12, top=0.86, wspace=0.06)
 
@@ -130,7 +198,7 @@ def plot_trajectory(
             markerfacecolor=COLORS[state % len(COLORS)],
             markeredgecolor=COLORS[state % len(COLORS)],
             markersize=10,
-            label=f"State {state + 1}",
+            label=state_name(state),
         )
         for state in unique_states
     ]
@@ -377,7 +445,8 @@ def plot_rpe(
         title_lines = extra_lines + [f"p = {p_values[name]:.3g}"]
         if name == "syntax_balanced":
             title_lines.append(f"balance KS p = {balance_pval_mean:.3g} \u00b1 {balance_pval_std:.3g}")
-        _plot_panel(axes[i], states_i, left, right, left_label, right_label, title_lines)
+        _plot_panel(axes[i], [state_letter(s) for s in states_i], left, right,
+                    left_label, right_label, title_lines)
 
     axes[0].set_ylabel("Mean Bulk RPE")
     fig.subplots_adjust(left=0.06, right=0.98, bottom=0.15, top=0.68, wspace=0.35)
@@ -432,7 +501,7 @@ def plot_pooled_rpe(
     for run_idx, run_stats in indexed_run_stats:
         for name in _PANEL_NAMES:
             states, left, right = run_stats[name]
-            labels = [f"{run_idx}-{int(s)}" for s in states]
+            labels = [f"{run_idx}-{state_letter(s)}" for s in states]
             pooled[name]["labels"].extend(labels)
             pooled[name]["left"].append(left)
             pooled[name]["right"].append(right)
@@ -527,7 +596,7 @@ def plot_transitions(
     n_episodes = states.shape[0]
     n_states = int(states.max()) + 1
 
-    interval_starts = np.arange(0, n_episodes, consolidation_interval//2)
+    interval_starts = np.arange(0, n_episodes, consolidation_interval)
     n_intervals = len(interval_starts)
 
     n_cols = int(np.ceil(np.sqrt(n_intervals)))
@@ -558,8 +627,8 @@ def plot_transitions(
         ax.set_ylabel("Previous state")
         ax.set_xticks(np.arange(n_states))
         ax.set_yticks(np.arange(n_states))
-        ax.set_xticklabels(np.arange(n_states))
-        ax.set_yticklabels(np.arange(n_states))
+        ax.set_xticklabels([state_letter(s) for s in range(n_states)])
+        ax.set_yticklabels([state_letter(s) for s in range(n_states)])
 
         for row in range(n_states):
             for col in range(n_states):
@@ -591,6 +660,135 @@ def plot_transitions(
         "counts": np.asarray(counts_by_interval),
     }
 
+def plot_state_target_rmse(
+    songs, states, target, consolidation_interval,
+    target_after=None, target_change_episode=None, shifted_original_position=None,
+    experiment_name="Experiment", vmax=1.0, save_path=None, show=True,
+):
+    """Heatmaps of the pairwise RMSE between each state's mean produced
+    vector and each target, one panel per consolidation interval (same
+    windowing as plot_transitions).
+
+    Rows are the states (named as in the trajectory legend), columns are the
+    targets (numbered by sequence position). A dark cell means the state's
+    mean output is close to that target. A state that did not occur in an
+    interval has a blank row.
+
+    If target_after and target_change_episode are given (2Tutor), every panel
+    is compared with all the distinct targets from before and after the
+    switch: the original targets, labeled by their ORIGINAL position (1, 2,
+    3), plus the shifted syllable's new vector, labeled "p'" where p is that
+    syllable's original position (shifted_original_position, 0-based).
+    Panels from after the switch say so in their titles.
+
+    vmax : upper end of the color scale (default 1.0): any RMSE at or above
+        it is drawn white (display only; the numbers printed in the cells are
+        the true values). Pass None to use the largest RMSE shown instead.
+        All panels share one scale.
+    """
+    songs = np.asarray(songs)
+    states = np.asarray(states)
+    n_episodes = states.shape[0]
+    n_states = target.shape[0]
+
+    # Columns: the original targets (by original position), plus, for 2Tutor,
+    # the shifted syllable's new vector (labeled p').
+    reference = np.asarray(target, dtype=float)
+    column_labels = [str(i + 1) for i in range(n_states)]
+    if target_after is not None and shifted_original_position is not None:
+        new_rows = [
+            row for row in np.asarray(target_after, dtype=float)
+            if not any(np.array_equal(row, old) for old in reference)
+        ]
+        if len(new_rows) == 1:
+            reference = np.vstack([reference, new_rows[0]])
+            column_labels.append(f"{shifted_original_position + 1}'")
+    n_targets = reference.shape[0]
+
+    interval_starts = np.arange(0, n_episodes, consolidation_interval)
+    n_intervals = len(interval_starts)
+
+    matrices = []
+    uses_new_target = []
+    for start in interval_starts:
+        stop = min(start + consolidation_interval, n_episodes)
+        after_change = (
+            target_after is not None
+            and target_change_episode is not None
+            and start >= target_change_episode
+        )
+        uses_new_target.append(after_change)
+
+        window_songs = songs[start:stop]
+        window_states = states[start:stop, 1:]
+        matrix = np.full((n_states, n_targets), np.nan)
+        for state in range(1, n_states + 1):
+            mask = window_states == state
+            if not mask.any():
+                continue
+            mean_vector = window_songs[mask].mean(axis=0)
+            matrix[state - 1] = np.sqrt(np.mean((reference - mean_vector) ** 2, axis=1))
+        matrices.append(matrix)
+
+    if vmax is None:
+        vmax = float(np.nanmax(np.concatenate([m.ravel() for m in matrices])))
+
+    n_cols = int(np.ceil(np.sqrt(n_intervals)))
+    n_rows = int(np.ceil(n_intervals / n_cols))
+
+    fig, axes = plt.subplots(
+        n_rows, n_cols, figsize=(3.0 * n_cols, 3.0 * n_rows), squeeze=False,
+    )
+    fig.suptitle(experiment_name + ": RMSE of each state's mean output to each target",
+                 fontsize=14, fontweight="bold", y=0.98)
+
+    for plot_idx, start in enumerate(interval_starts):
+        stop = min(start + consolidation_interval, n_episodes)
+        matrix = matrices[plot_idx]
+
+        ax = axes.ravel()[plot_idx]
+        ax.imshow(matrix, cmap="gray", vmin=0, vmax=vmax, aspect="equal")
+
+        suffix = ", after switch" if uses_new_target[plot_idx] else ""
+        ax.set_title(f"Episodes {start + 1}-{stop}{suffix}", fontsize=9)
+        ax.set_xlabel("Target (original position)" if target_after is not None else "Target (position)")
+        ax.set_ylabel("State")
+        ax.set_xticks(np.arange(n_targets))
+        ax.set_xticklabels(column_labels)
+        ax.set_yticks(np.arange(n_states))
+        ax.set_yticklabels([state_name(i).replace("State ", "") for i in range(n_states)])
+
+        for row in range(n_states):
+            for col in range(n_targets):
+                value = matrix[row, col]
+                if np.isnan(value):
+                    continue
+                ax.text(col, row, f"{value:.2f}", ha="center", va="center", fontsize=8,
+                        color="white" if value < 0.5 * vmax else "black")
+
+    for ax in axes.ravel()[n_intervals:]:
+        ax.axis("off")
+
+    fig.subplots_adjust(
+        left=0.06, right=0.95, bottom=0.06, top=0.88, wspace=0.35, hspace=0.45,
+    )
+
+    if save_path is not None:
+        Path(save_path).parent.mkdir(parents=True, exist_ok=True)
+        fig.savefig(save_path, dpi=200, bbox_inches="tight")
+
+    if show:
+        plt.show()
+    else:
+        plt.close(fig)
+
+    return {
+        "fig": fig,
+        "axes": axes,
+        "matrices": np.asarray(matrices),
+    }
+
+
 def plot_state_proportions(
     states, consolidation_interval, experiment_name="Experiment",
     vmax=1, save_path=None, show=True,
@@ -603,7 +801,7 @@ def plot_state_proportions(
     n_episodes = states.shape[0]
     n_states = int(states.max()) + 1
 
-    interval_starts = np.arange(0, n_episodes, consolidation_interval * 2)
+    interval_starts = np.arange(0, n_episodes, consolidation_interval)
     n_intervals = len(interval_starts)
 
     n_cols = int(np.ceil(np.sqrt(n_intervals)))
@@ -639,7 +837,7 @@ def plot_state_proportions(
         ax.set_title(f"Episodes {start + 1}-{stop}")
         ax.set_xlabel("State")
         ax.set_xticks(np.arange(n_states - 1))
-        ax.set_xticklabels(nonzero_states)
+        ax.set_xticklabels([state_letter(s) for s in nonzero_states])
         ax.set_yticks([])
 
         for col, value in enumerate(proportions):

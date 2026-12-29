@@ -29,16 +29,22 @@ def chain_init(n_states, n_syllables, rng, bias=0.01):
 class SequenceGenerator:
     """Generates syllable states from learned transition probabilities."""
 
-    def __init__(self, n_syllables, sequence_bias, sequence_bias_scale, init_fn, rng=None, **init_kwargs):
+    def __init__(
+        self, n_syllables, sequence_bias, sequence_bias_scale, init_fn,
+        ratchet_growth="geometric", rng=None, **init_kwargs,
+    ):
         self.n_syllables = n_syllables
         self.n_states = n_syllables + 1
         self.sequence_bias = sequence_bias
         self.sequence_bias_scale = sequence_bias_scale
+        self.ratchet_growth = ratchet_growth
+        self.initial_sequence_bias = sequence_bias
+        self.ratchet_steps = 0
         self.rng = np.random.default_rng() if rng is None else rng
 
         self.transition_logits = init_fn(self.n_states, self.n_syllables, self.rng, **init_kwargs)
 
-        # Null/start column stays exactly 0 (unused for real transitions).
+        # Null/start column is NaN (unused: no real state transitions into it).
         self.transition_logits[:, 0] = np.nan
 
         self.reset()
@@ -56,12 +62,75 @@ class SequenceGenerator:
         self.state = self.rng.choice(np.arange(1, self.n_states), p=probs)
         return self.state
 
-    def bias_strongest_transitions(self, prevent_self_transition):
-        """Favor each row's strongest non-self transition, then favor each
-        column's (target state's) strongest incoming source — ignoring
-        column 0 (target state 1, which every state can reach) — to stop
-        any single state from becoming a universal attractor."""
+    def _advance_bias(self):
+        """Set the ratchet strength for the next consolidation.
+
+        geometric (default): sequence_bias is multiplied by sequence_bias_scale
+            every consolidation, so the total logit gap grows exponentially.
+        log: after k consolidations the strength is initial_bias / (1 + k), so
+            the total gap grows like the harmonic sum, i.e. logarithmically in
+            the number of consolidations (smooth, with no abrupt lock).
+        """
+        self.ratchet_steps += 1
+        if self.ratchet_growth == "log":
+            self.sequence_bias = self.initial_sequence_bias / (1 + self.ratchet_steps)
+        elif self.ratchet_growth == "geometric":
+            self.sequence_bias *= self.sequence_bias_scale
+        else:
+            raise ValueError(f"unknown ratchet_growth {self.ratchet_growth!r}")
+
+    def _bias_chain(self, logits):
+        """Chain-following ratchet: start at the start state (row 0), raise
+        its strongest transition by +sequence_bias and lower its others by
+        -sequence_bias, then move to the state it picked and do the same
+        for that row, and so on. A row may not choose itself or any target
+        already chosen earlier in the chain. The chain ends when no target
+        is left; that final row is not changed. Ties are random.
+
+        Every state ends up on one feedforward chain from the start state,
+        so there are no self-transitions, no shared targets and no loops."""
+        n_targets = logits.shape[1]
+        taken = np.zeros(n_targets, dtype=bool)
+        row_bias = np.full_like(logits, -self.sequence_bias)
+
+        current = 0
+        while True:
+            allowed = ~taken
+            if current >= 1:
+                allowed[current - 1] = False  # no self-transition
+            if not allowed.any():
+                row_bias[current] = 0.0
+                break
+
+            candidates = np.where(allowed, logits[current], -np.inf)
+            best = candidates.max()
+            choice = self.rng.choice(np.flatnonzero(candidates == best))
+            row_bias[current, choice] = self.sequence_bias
+            taken[choice] = True
+            current = choice + 1  # column c is target state c + 1
+
+        logits += row_bias
+
+    def bias_strongest_transitions(self, prevent_self_transition, prevent_loops=False):
+        """Row-wise ratchet: raise each row's strongest transition by
+        +sequence_bias and lower every other transition in that row by
+        -sequence_bias (ties broken at random). With prevent_self_transition,
+        a state's self-transition can never be the one that is raised.
+        Afterwards sequence_bias is multiplied by sequence_bias_scale.
+
+        With prevent_loops=True the ratchet instead follows a chain from the
+        start state and no row may pick itself or an already-picked target
+        (see `_bias_chain`); `prevent_self_transition` is then implied.
+
+        (A column-wise pass, to stop any state becoming a universal
+        attractor, is kept below as commented-out code and is currently
+        disabled.)"""
         logits = self.transition_logits[:, 1:]  # col c -> target state c+1
+
+        if prevent_loops:
+            self._bias_chain(logits)
+            self._advance_bias()
+            return
 
         # --- Row-wise pass: each source state picks its best non-self target ---
         row_choice = logits.copy()
@@ -101,7 +170,7 @@ class SequenceGenerator:
         # col_bias[best_prev_state, np.arange(col_logits.shape[1])] = self.sequence_bias
         # logits[:, 1:] += col_bias
 
-        self.sequence_bias *= self.sequence_bias_scale
+        self._advance_bias()
 
 
 class MotorOutput:

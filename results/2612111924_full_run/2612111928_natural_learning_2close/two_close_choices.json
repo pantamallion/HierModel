@@ -1,0 +1,42 @@
+{
+  "0": {
+    "close_pair": [
+      1,
+      2
+    ],
+    "initial_far_target": 1,
+    "initial_far_state": "State \u03c3"
+  },
+  "1": {
+    "close_pair": [
+      0,
+      2
+    ],
+    "initial_far_target": 2,
+    "initial_far_state": "State \u03c8"
+  },
+  "2": {
+    "close_pair": [
+      0,
+      1
+    ],
+    "initial_far_target": 1,
+    "initial_far_state": "State \u03bb"
+  },
+  "3": {
+    "close_pair": [
+      1,
+      2
+    ],
+    "initial_far_target": 2,
+    "initial_far_state": "State \u03c3"
+  },
+  "4": {
+    "close_pair": [
+      1,
+      2
+    ],
+    "initial_far_target": 1,
+    "initial_far_state": "State \u03bb"
+  }
+}

@@ -1,134 +1,101 @@
 # HierModel
 
-A reinforcement-learning simulation of birdsong learning, comparing a **hierarchical** agent (separate, learned acoustic and syntax pathways) against a **flat** agent (acoustic learning only, syntax fixed/inert). The model is used to study how differential learning rates across syllables, consolidation dynamics, and reward structure shape the emergence and stability of song sequences — including transient phases where only a subset of syllables are produced before the full repertoire stabilizes.
+A reinforcement-learning simulation of birdsong learning. A simulated bird learns to sing a sequence of syllables that matches a tutor's song. Three agent types are compared to test whether a separate, learned syntax pathway (which syllable follows which) speeds up and stabilizes learning compared with acoustic-only learning.
 
-## Overview
+## Agents
 
-Each simulated "animal" learns to produce a sequence of syllables (states) that approximate a target acoustic sequence. Learning happens on two coupled timescales:
+All agents share one acoustic actor-critic loop that moves each state's output toward its target vector. They differ in how targets are assigned and whether syntax is learned.
 
-- **Acoustic learning**: an actor-critic loop that shapes the motor output for each syllable state toward its assigned target vector.
-- **Syntax learning**: a separate actor-critic loop that shapes the *transition* probabilities between states (which syllable follows which).
+| Agent | Targets / reward | Sequence (syntax) |
+|---|---|---|
+| **Flat** | Positional: the syllable sung at position *i* is compared with target *i*, whatever the state. | Not learned. Starts from a weak random chain; only the consolidation ratchet shapes it. |
+| **Hybrid** | Keyed: each state is assigned one target and aims at it. | Not learned. The correct feedforward chain is seeded from the start (rarely, 1% by default, a wrong order is seeded instead). The ratchet only locks it in. |
+| **Hierarchical** | Keyed, as Hybrid. | Learned by a separate syntax actor-critic, rewarded on how well the recent syllables match the target order. |
 
-Periodically, a **consolidation** step folds the learned acoustic and syntax policies into a slowly-decaying base representation, making the song progressively more stable and deterministic — analogous to overnight consolidation in real birdsong learning, including a small ratchet effect that reinforces each state's currently-favored transitions.
+**Consolidation.** Every `consolidation_interval` episodes the current acoustic and syntax policies are added onto the base song and transition logits (policies are not reset). A ratchet then strengthens each state's currently strongest transition, and logits are clipped to a limit that grows on a schedule. Syntax learning starts only after `syntax_delay_episodes`.
 
-The `FlatAgent` variant keeps the same acoustic learning loop but holds syntax fixed and inert, serving as a control for isolating acoustic-only effects.
+**Target switch (2Tutor).** The tutor's song changes mid-training: two positions swap and one swapped syllable shifts slightly (A B C → A C# B).
+- Flat: the new targets replace the old ones by position.
+- Hybrid and Hierarchical: each state keeps its target but re-points to the closest vector in the new sequence. The Hierarchical agent's syntax then relearns the new order.
+- Hybrid variant (`tutor_hybrid_reseed`): at the switch the sequence is also reset to its initial condition and the new order is seeded.
 
-## Module layout
+## Layout
 
-| Module | Contents |
+| Path | Contents |
 |---|---|
-| `agents.py` | `BaseAgent`, `HierarchicalAgent`, `FlatAgent` — the core learning agents, reward functions, `sing()` (one episode) and `consolidate()` |
-| `learning.py` | `Actor` and `Critic` — generic linear actor-critic building blocks with additive-noise exploration and RPE-based updates |
-| `motorpathway.py` | `SequenceGenerator` (state transitions, transition-logit biasing) and `MotorOutput` (state → acoustic vector); transition-logit initializers (`zeros_init`, `random_init`, `chain_init`) |
-| `experiment_utils.py` | Target/initial sequence construction, model setup (`init_models`), the training loop (`run_model`), result concatenation across phases, and per-run analysis/plotting helpers |
-| `experiments.py` | Top-level experiment runners: `run_natural_learning` (no perturbation) and `run_lesion_experiment` (lesion acoustic or syntax pathway partway through training) |
-| `rpeanalysis.py` | Reward-prediction-error (RPE) analysis pipeline: target assignment, acoustic quality scoring, sequence correctness, quality-matched correct/incorrect subsampling |
-| `plotting.py` | All plotting: trajectory plots, pooled RPE-effect panels, transition-matrix heatmaps, state-proportion heatmaps |
-| `utils.py` | Shared math helpers (`softmax`, `rmse`) |
+| `src/hiermodel/agents.py` | `BaseAgent`, `FlatAgent`, `HybridAgent`, `HierarchicalAgent`; rewards, `sing()` (one episode), `consolidate()`, `change_targets()` |
+| `src/hiermodel/learning.py` | Linear `Actor` and `Critic` with additive-noise exploration and RPE updates |
+| `src/hiermodel/motorpathway.py` | `SequenceGenerator` (state transitions, ratchet) and `MotorOutput` (state → acoustic vector); transition initializers |
+| `src/hiermodel/experiment_utils.py` | Target construction, `init_models`, training loop, per-run analysis |
+| `src/hiermodel/experiments.py` | `run_natural_learning`, `run_lesion_experiment` |
+| `src/hiermodel/tutor_experiment.py` | `run_two_tutor_experiment` |
+| `src/hiermodel/rpeanalysis.py` | Reward-prediction-error analysis (target assignment, quality scoring, quality-matched correct vs incorrect songs) |
+| `src/hiermodel/plotting.py` | Trajectory, pooled-RPE, transition and state-proportion plots |
+| `run_*.py` | Experiment entry points (below) |
 
-## Installation
+## Experiments
+
+Run from the repository root. Parameters live in the scripts (`run_natural.py` holds the shared set; the others extend it).
+
+| Script | Experiment |
+|---|---|
+| `run_natural.py` | Natural learning, no perturbation |
+| `run_natural_two_close.py` | Natural learning where two of three targets are close together |
+| `run_lesion.py` | Acoustic or syntax pathway lesioned mid-training |
+| `run_two_tutor.py` | 2Tutor target switch |
+| `run_two_close_moved_target.py` | Two-close targets with the far target moved by a set factor; reports the share of syllables sung by the state that started far. `TWOCLOSE_MODE=start` moves the target at the start of training |
+| `run_learning_efficiency.py` | Sweep over number of syllables × dimensionality, many animals per cell: episodes until the song is learned |
+| `run_all.py [n_runs] [natural 2close 2tutor 2tutor-reseed lesions]` | Runs the selected experiments into one results group |
+
+Other `run_*` scripts (`run_two_close_far.py`, `run_scaled_pair_*.py`) are exploratory variants.
 
 ```bash
-git clone <repo-url>
-cd HierModel
-python -m venv .venv
-source .venv/bin/activate  # or .venv\Scripts\activate on Windows
-pip install -e .
+uv sync
+uv run python run_all.py 5                 # everything, 5 animals each
+uv run python run_two_tutor.py 5
+LE_N_ANIMALS=100 uv run python run_learning_efficiency.py 0.2 best
 ```
 
-Requires `numpy`, `scipy`, and `matplotlib`. If the package isn't set up with a `pyproject.toml`/`setup.py` yet, install dependencies directly instead:
+Without uv: `pip install -e .` (numpy, scipy, matplotlib; Python ≥ 3.11).
 
-```bash
-pip install numpy scipy matplotlib
-```
+Environment variables: `HIER_RUN_GROUP` (write all outputs to `results/<group>/`), `CHAIN_ERROR_RATE` (Hybrid wrong-order seeding probability, default 0.01), `LE_N_ANIMALS` (animals per sweep cell, default 100), `LE_MAX_INTERVALS` (sweep length cap in consolidation intervals, default 50).
 
-and make sure `src/` (or wherever `hiermodel/` lives) is on your `PYTHONPATH`.
+## Learning-efficiency metric
 
-## Quick start
+For each animal, after every window of 1,000 episodes, the median rendition at each position is compared with its target using a normalized RMSE. The song counts as learned once this stays below 0.2 for three consecutive windows. Training stops once 15 consecutive windows are below the threshold, or at the cap (animals that never get there are assigned the cap). A separate syllable metric labels each state from its end-of-training behaviour and reports target coverage and precision; it does not use the state-to-target keys.
 
-```python
-from hiermodel.motorpathway import chain_init
-from hiermodel.experiments import run_natural_learning
+## Results
 
-params = {
-    "n_syllables": 3,
-    "seed": 525600,
-    "n_dimensions": 80,
-    "n_episodes": 100000,
+`results/2612111924_full_run/` holds the reference run (three agents each, same parameters across experiments):
 
-    "lr_actor_acoustic": 0.1,
-    "lr_critic_acoustic": 0.2,
-    "epsilon_acoustic": 0.4,
+- `*_natural_learning`, `*_natural_learning_2close`, `*_lesion_acoustic_at2500`, `*_lesion_syntax_at2000`
+- `*_2tutor` (target switch) and `*_2tutor_hybrid_reseed` (Hybrid reseeds the new order at the switch)
+- `*_two_close_far_start`: far-state share for several moved-target factors
+- `*_learning_efficiency`: 100 animals per cell; heatmaps and error curves (rows: dimension, columns: syllables; orange Flat, gray Hybrid, purple Hierarchical)
 
-    "lr_actor_syntax": 0.01,
-    "lr_critic_syntax": 0.2,
-    "epsilon_syntax": 0.5,
-
-    "consolidation_interval": 5000,
-    "tanh_rpe": True,
-    "reward_type": "keyed",
-
-    "target_mean": 8,
-    "target_std": 24,
-
-    "sequence_bias": 0.001,
-    "sequence_bias_scale_hier": 1.5,
-    "sequence_bias_scale_flat": 5,
-
-    "init_fn": chain_init,
-    "mean_subtract": True,
-    "input_scale": 1.0,
-    "motor_noise": 0.0,
-
-    "exclude_first_n_episodes": 10000,
-    "exclude_last_n_episodes": 0,
-    "prevent_self_transition": True,
-    "pre_lesion_episodes": 10000,
-}
-
-results = run_natural_learning(params, n_runs=5, include_transitions=True)
-print("Output folder:", results["out_dir"])
-```
-
-This trains 5 independent "animals" for both the Hierarchical and Flat agent, saving trajectory plots, transition/proportion heatmaps, and pooled RPE-effect panels into a timestamped folder under `results/`.
-
-To instead simulate a mid-training lesion of one pathway:
-
-```python
-from hiermodel.experiments import run_lesion_experiment
-
-results = run_lesion_experiment(params, lesion_target="syntax", n_runs=5)
-# lesion_target: "acoustic" or "syntax"
-```
+Each folder contains `{agent}_params.json` (exact parameters), per-animal trajectory / transition / proportion plots, and pooled RPE-effect plots (`time` and `state` alignment). 2Tutor folders also contain `targets.json` (the swap chosen per animal).
 
 ## Key parameters
 
 | Parameter | Meaning |
 |---|---|
-| `n_syllables` | Number of distinct syllable states (states are numbered 1..n_syllables; state 0 is the fixed start state) |
-| `n_dimensions` | Dimensionality of the acoustic feature vectors |
-| `lr_actor_*` / `lr_critic_*` | Learning rates for the acoustic/syntax actor and critic |
-| `epsilon_acoustic` / `epsilon_syntax` | **Standard deviation** of exploration noise added in `Actor.act()` (not a probability) — keep these in a range comparable to the policy/logit scale (e.g. 0.4–0.5), not order-of-magnitude larger |
-| `consolidation_interval` | Episodes between consolidation events, where learned policies are folded into the base song/transition system |
-| `target_mean` / `target_std` | Distribution the acoustic targets are drawn from; wider `target_std` spreads out how far each syllable's target is from its shared initial value, which staggers acoustic convergence time across syllables |
-| `sequence_bias` / `sequence_bias_scale_hier` / `sequence_bias_scale_flat` | Strength and growth rate of the transition-logit ratchet applied at each consolidation (see `SequenceGenerator.bias_strongest_transitions`) |
-| `prevent_self_transition` | If True, a state's self-transition is still allowed to occur but can never be the transition that's actively reinforced by the ratchet |
-| `exclude_first_n_episodes` / `exclude_last_n_episodes` | Episodes trimmed from the front/back of each run before RPE pooling/statistics — applied in `analyze_run` before any averaging, and echoed as a subtitle on the pooled RPE plot |
-| `pre_lesion_episodes` | For `run_lesion_experiment`: how many episodes run before the targeted pathway is lesioned |
+| `n_syllables`, `n_dimensions` | Number of syllable states (1..n; state 0 is the start) and acoustic dimensionality |
+| `n_episodes[_hybr/_flat]` | Training length, optionally per agent (suffixes `hier`, `hybr`, `flat` apply to most per-agent keys) |
+| `lr_actor_*`, `lr_critic_*` | Learning rates for the acoustic / syntax loops |
+| `epsilon_*` (`_end`, `_step`) | Standard deviation of exploration noise (not a probability), with an optional per-consolidation decay schedule |
+| `consolidation_interval`, `consolidation_gain` | Episodes between consolidations; weight of the policy added to the base |
+| `sequence_bias`, `sequence_bias_scale_*` | Ratchet strength and growth rate |
+| `logit_clip`, `_step`, `_every`, `_max` | Transition-logit clip and its growth schedule |
+| `syntax_reward_decay`, `syntax_delay_episodes` | Syntax reward weighting on earlier syllables; episode before which syntax does not update |
+| `target_mean`, `target_std`, `target_norm` | Distribution the targets are drawn from (`target_std` is a true standard deviation) and their rescaled norm |
+| `exclude_first_n_episodes`, `exclude_last_n_episodes` | Episodes trimmed before RPE pooling (per-agent versions available) |
+| `pre_lesion_episodes` | Lesion time for the lesion experiments |
+| `tutor_*` | 2Tutor settings: swap positions, shifted syllable and distance, episodes before / after the switch, per-agent switch clips, `tutor_hybrid_reseed` |
 
-## Output
+## Notes
 
-Each experiment run creates `results/<timestamp>_<experiment>/` containing:
-
-- `hierarchical_params.json` / `flat_params.json` — the exact params used
-- `{model}_run{i}_trajectory.png` — acoustic feature trajectories per syllable position, per animal
-- `{model}_run{i}_transitions.png` / `_proportions.png` — transition-matrix and state-occurrence heatmaps over training (if `include_transitions=True`)
-- `{model}_rpe_effects_pooled_{alignment}.png` — 5-panel pooled RPE-effect summary across all animals, for both `"time"` and `"state"` alignment conventions
-
-## Development notes / gotchas
-
-- **`epsilon_acoustic`/`epsilon_syntax` are noise standard deviations**
-- **Consolidation (`consolidate()`) uses a decayed running accumulation** (`transition_logits *= 0.5; += policy`, similarly for acoustic base output) rather than a hard overwrite, so a single early, noisy preference can't permanently saturate the system — but sustained, consistent preferences still compound and entrench over multiple consolidation events.
-- **`bias_strongest_transitions`'s row-only ratchet doesn't scale flat across `n_syllables`**: the same fixed `sequence_bias` penalty gets spread across more "losing" alternatives as `n_syllables` grows, so winner-take-all dynamics get sharper with more syllables even with identical bias parameters. Consider scaling `sequence_bias` down (e.g. by `n_states - 2`) when changing `n_syllables`.
-- **Target spacing (`target_std`) strongly affects stability**: targets too close to each other (and to the shared initial output) reduce the acoustic differentiation between syllables, making the syntax layer's judgments more sensitive to transient noise rather than real quality differences — this is often the difference between a stable multi-state run and one where a state permanently drops out.
-- **Column 0 of `transition_logits` is the null/start state** and is excluded from `SequenceGenerator`'s bias logic entirely — no real state can be transitioned into it.
+- Consolidation accumulates by design: policies are added to the base and never reset, which produces the step-like changes at consolidation events.
+- The actor update uses exploration noise only: `policy[state] += lr * rpe * (action - policy[state])`.
+- Column 0 of `transition_logits` is the start state and is excluded from the ratchet.
+- The ratchet's fixed `sequence_bias` is spread over more competing transitions as `n_syllables` grows, so winner-take-all dynamics sharpen with more syllables.
+- Target spacing strongly affects stability: targets too close to each other or to the shared initial output make the syntax judgments sensitive to noise, and a state may drop out.
